@@ -1002,9 +1002,23 @@ private struct SystemMusicPlaybackPrototype: View {
 @MainActor
 private enum MediaCoreUIProbe {
     private static var handle: UnsafeMutableRawPointer?
+    private static var mediaControlsHandle: UnsafeMutableRawPointer?
+    private static var musicApplicationHandle: UnsafeMutableRawPointer?
 
     static func inspectControls() -> String {
         _ = run()
+        if mediaControlsHandle == nil {
+            let path = "/System/Library/PrivateFrameworks/MediaControls.framework/MediaControls"
+            mediaControlsHandle = dlopen(path, RTLD_NOW | RTLD_LOCAL)
+        }
+        let mediaControlsStatus: String
+        if mediaControlsHandle != nil {
+            mediaControlsStatus = "MediaControls.framework · 加载成功"
+        } else {
+            let error = dlerror().map { String(cString: $0) } ?? "未知错误"
+            mediaControlsStatus = "MediaControls.framework · 加载失败\n\(error)"
+        }
+        let musicApplicationStatus = inspectMusicApplication()
         let controls = [
             ("封面背景", "_TtC11MediaCoreUI37NowPlayingCustomArtworkBackgroundView"),
             ("歌名", "NowPlayingTrackTitleStackView"),
@@ -1016,8 +1030,12 @@ private enum MediaCoreUIProbe {
             ("音量控制器", "MPVolumeController"),
             ("输出路由按钮", "MPRouteButton"),
             ("收起白条", "_UIGrabber"),
+            ("系统媒体进度", "MRUNowPlayingTimeControlsView"),
+            ("系统媒体播放按钮", "MRUNowPlayingTransportControlsView"),
+            ("系统媒体音量", "MRUNowPlayingVolumeControlsView"),
+            ("封面图像视图", "MusicArtworkComponentImageView"),
         ]
-        return controls.map { label, name in
+        let results = controls.map { label, name in
             guard let type = NSClassFromString(name) else {
                 return "\(label) · 类不可解析"
             }
@@ -1026,7 +1044,30 @@ private enum MediaCoreUIProbe {
             }
             let image = URL(fileURLWithPath: String(cString: imageName)).lastPathComponent
             return "\(label) · 类可解析 · \(image)"
-        }.joined(separator: "\n")
+        }
+        return ([mediaControlsStatus, musicApplicationStatus] + results).joined(separator: "\n")
+    }
+
+    private static func inspectMusicApplication() -> String {
+        if musicApplicationHandle != nil {
+            return "MusicApplication.framework · 加载成功"
+        }
+
+        let relativePath = "Music.app/Frameworks/MusicApplication.framework/MusicApplication"
+        let paths = [
+            "/Applications/" + relativePath,
+            "/private/var/staged_system_apps/" + relativePath,
+        ]
+        var failures: [String] = []
+        for path in paths {
+            musicApplicationHandle = dlopen(path, RTLD_NOW | RTLD_LOCAL)
+            if musicApplicationHandle != nil {
+                return "MusicApplication.framework · 加载成功\n" + path
+            }
+            let error = dlerror().map { String(cString: $0) } ?? "未知错误"
+            failures.append(path + "\n" + error)
+        }
+        return (["MusicApplication.framework · 加载失败"] + failures).joined(separator: "\n")
     }
 
     static func makeArtworkBackground() -> UIView? {
