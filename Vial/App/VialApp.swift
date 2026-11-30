@@ -474,7 +474,7 @@ private final class VialPlayback {
         defer { free(returnType) }
         guard returns.contains(String(cString: returnType)) else { return nil }
         if !argument.isEmpty {
-            let argumentType = method_copyArgumentType(method, 2)
+            guard let argumentType = method_copyArgumentType(method, 2) else { return nil }
             defer { free(argumentType) }
             guard argument.contains(String(cString: argumentType)) else { return nil }
         }
