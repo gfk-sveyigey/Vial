@@ -802,7 +802,6 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         panel.clipsToBounds = true
         view.addSubview(panel)
 
-        artwork.backgroundColor = .systemGray4
         artwork.clipsToBounds = true
         #if DEBUG
         if let background = MediaCoreUIProbe.makeArtworkBackground() {
