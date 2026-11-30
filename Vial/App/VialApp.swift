@@ -607,13 +607,40 @@ private enum MusicUIProbe {
         }
         defer { free(UnsafeMutableRawPointer(mutating: names)) }
 
-        let candidates = (0..<Int(count)).compactMap { index -> String? in
-            let name = String(cString: names[index])
+        let classNames = (0..<Int(count)).map { String(cString: names[$0]) }.sorted()
+        let candidates = classNames.filter { name in
             let key = name.lowercased()
-            return key.contains("player") || key.contains("nowplaying") || key.contains("playback") ? name : nil
-        }.sorted()
-        let summary = "\(runtime)\n加载成功；Objective-C 类：\(count)，名称匹配：\(candidates.count)。"
-        return ([summary] + Array(candidates.prefix(20))).joined(separator: "\n")
+            return key.contains("player") || key.contains("nowplaying") || key.contains("playback")
+        }
+        var chains: [String: [AnyClass]] = [:]
+        for name in classNames {
+            guard let type = NSClassFromString(name) ?? name.withCString({ objc_lookUpClass($0) }) else { continue }
+            var chain: [AnyClass] = []
+            var current: AnyClass? = type
+            while let ancestor = current {
+                chain.append(ancestor)
+                current = class_getSuperclass(ancestor)
+            }
+            chains[name] = chain
+        }
+
+        let controllers = classNames.filter { name in
+            chains[name]?.contains { $0 == UIViewController.self } == true
+        }
+        let views = classNames.filter { name in
+            chains[name]?.contains { $0 == UIView.self } == true
+        }
+        let inheritance = candidates.map { name in
+            guard let chain = chains[name] else { return "\(name)：无法解析" }
+            return chain.map { NSStringFromClass($0) }.joined(separator: " → ")
+        }
+        return [
+            runtime,
+            "加载成功；Objective-C 类：\(count)，已解析：\(chains.count)。",
+            "播放器相关类的继承链（\(inheritance.count)）\n" + (inheritance.isEmpty ? "无" : inheritance.joined(separator: "\n")),
+            "UIViewController 子类（\(controllers.count)）\n" + (controllers.isEmpty ? "无" : controllers.joined(separator: "\n")),
+            "UIView 子类（\(views.count)）\n" + (views.isEmpty ? "无" : views.joined(separator: "\n")),
+        ].joined(separator: "\n\n")
     }
 }
 #endif
