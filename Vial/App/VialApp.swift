@@ -650,7 +650,7 @@ private struct VialPlayerView: View {
 
                 Slider(value: Binding(
                     get: { playback.volume ?? 0 },
-                    set: playback.setVolume
+                    set: { value in playback.setVolume(value) }
                 ), in: 0...1)
                 .accessibilityLabel("音量")
                 .disabled(playback.volume == nil)
