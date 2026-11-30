@@ -320,6 +320,10 @@ private struct VialPlayerView: View {
     @State private var elapsed = 0.0
     @State private var playing = false
     @State private var seeking = false
+    @GestureState private var isScrubbing = false
+    @State private var isAdjustingVolume = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var shuffled = false
     @State private var repeatMode: MPMusicRepeatMode = .none
     @State private var libraryAuthorization = MPMediaLibrary.authorizationStatus()
@@ -334,13 +338,15 @@ private struct VialPlayerView: View {
 
     var body: some View {
         GeometryReader { viewport in
-            let isCompact = viewport.size.height < 660
-            let spacing: CGFloat = isCompact ? 8 : 16
-            VStack(spacing: spacing) {
+            let layout = AppleMusicPlayerLayout(
+                size: viewport.size,
+                safeArea: viewport.safeAreaInsets
+            )
+            VStack(spacing: layout.sectionSpacing) {
                 Color.clear.frame(height: artworkHeight)
                     .accessibilityHidden(true)
 
-                VStack(spacing: spacing) {
+                VStack(spacing: layout.controlSpacing) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(item?.title ?? "未在播放").font(.title2.bold()).lineLimit(1)
                         if let artist = item?.artist {
@@ -352,11 +358,14 @@ private struct VialPlayerView: View {
                     transportControls
                     HStack(spacing: 12) {
                         Image(systemName: "speaker.fill").accessibilityHidden(true)
-                        PlayerVolumeControl().frame(height: 32)
+                        PlayerVolumeControl(isAdjusting: $isAdjustingVolume).frame(height: 32)
                         Image(systemName: "speaker.wave.3.fill").accessibilityHidden(true)
                     }
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                    .brightness(isAdjustingVolume ? 0.14 : 0)
+                    .scaleEffect(isAdjustingVolume && !reduceMotion ? 1.04 : 1)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isAdjustingVolume)
                     playbackOptions
                     if libraryAuthorization == .notDetermined {
                         Button("连接系统音乐") {
@@ -368,9 +377,9 @@ private struct VialPlayerView: View {
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 440)
-                .padding(.horizontal, 24)
-                .padding(.bottom, isCompact ? 4 : 12)
+                .frame(maxWidth: layout.contentWidth)
+                .padding(.horizontal, layout.horizontalPadding)
+                .padding(.bottom, layout.bottomPadding)
             }
             .frame(maxWidth: .infinity)
             .frame(maxHeight: .infinity, alignment: .top)
@@ -399,15 +408,50 @@ private struct VialPlayerView: View {
 
     private var progressControls: some View {
         VStack(spacing: 4) {
-            Slider(value: $elapsed, in: 0...max(1, duration)) { editing in
-                seeking = editing
-                if !editing, item != nil, duration > 0 {
-                    player.currentPlaybackTime = elapsed
+            GeometryReader { geometry in
+                let fraction = duration > 0 ? min(1, max(0, elapsed / duration)) : 0
+                let thickness: CGFloat = isScrubbing ? 12 : 6
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.23))
+                    Capsule()
+                        .fill(isScrubbing ? Color.white : Color.indigo)
+                        .frame(width: geometry.size.width * CGFloat(fraction))
+                }
+                .frame(height: thickness)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .updating($isScrubbing) { _, active, _ in active = duration > 0 }
+                        .onChanged { value in
+                            guard duration > 0 else { return }
+                            seeking = true
+                            elapsed = scrubTime(at: value.location.x, width: geometry.size.width)
+                        }
+                        .onEnded { value in
+                            defer { seeking = false }
+                            guard duration > 0 else { return }
+                            seek(to: scrubTime(at: value.location.x, width: geometry.size.width))
+                        }
+                )
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: isScrubbing)
+            }
+            .frame(height: 32)
+            .disabled(duration <= 0)
+            .onChange(of: isScrubbing) { _, active in
+                if !active { seeking = false }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("播放进度")
+            .accessibilityValue(duration > 0 ? timeLabel(elapsed) : "不可用")
+            .accessibilityAdjustableAction { direction in
+                guard duration > 0 else { return }
+                switch direction {
+                case .increment: seek(to: elapsed + 10)
+                case .decrement: seek(to: elapsed - 10)
+                @unknown default: break
                 }
             }
-            .tint(.indigo)
-            .disabled(duration <= 0)
-            .accessibilityLabel("播放进度")
             HStack {
                 Text(duration > 0 ? timeLabel(elapsed) : "—:—")
                 Spacer()
@@ -418,21 +462,44 @@ private struct VialPlayerView: View {
         }
     }
 
+    private func scrubTime(at x: CGFloat, width: CGFloat) -> Double {
+        let fraction = Double(min(1, max(0, x / max(1, width))))
+        return (layoutDirection == .rightToLeft ? 1 - fraction : fraction) * duration
+    }
+
+    private func seek(to time: Double) {
+        guard item != nil, duration > 0 else { return }
+        elapsed = min(duration, max(0, time))
+        player.currentPlaybackTime = elapsed
+    }
+
     private var transportControls: some View {
-        HStack(spacing: 24) {
-            Button("上一首", systemImage: "backward.fill") { player.skipToPreviousItem() }
-            Button(playing ? "暂停" : "播放", systemImage: playing ? "pause.fill" : "play.fill") {
+        HStack(spacing: 16) {
+            transportButton("上一首", symbol: "backward.fill") { player.skipToPreviousItem() }
+            transportButton(playing ? "暂停" : "播放", symbol: playing ? "pause.fill" : "play.fill", prominent: true) {
                 if playing { player.pause() } else { player.play() }
                 refresh()
             }
-            .buttonStyle(.borderedProminent)
-            Button("下一首", systemImage: "forward.fill") { player.skipToNextItem() }
+            transportButton("下一首", symbol: "forward.fill") { player.skipToNextItem() }
         }
-        .font(.title2)
-        .labelStyle(.iconOnly)
-        .buttonBorderShape(.capsule)
-        .tint(.indigo)
         .disabled(item == nil)
+    }
+
+    private func transportButton(
+        _ title: String,
+        symbol: String,
+        prominent: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: prominent ? 27 : 22, weight: .semibold))
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: prominent ? 72 : 52, height: 52)
+                .background(Color.white.opacity(prominent ? 0.16 : 0.07), in: .rect(cornerRadius: 16))
+        }
+        .buttonStyle(PlayerTransportButtonStyle())
+        .accessibilityLabel(title)
     }
 
     private var playbackOptions: some View {
@@ -513,6 +580,40 @@ private struct VialPlayerView: View {
     }
 }
 
+private struct AppleMusicPlayerLayout {
+    let size: CGSize
+    let safeArea: EdgeInsets
+
+    var availableHeight: CGFloat {
+        max(1, size.height - safeArea.top - safeArea.bottom)
+    }
+
+    var isCompact: Bool {
+        availableHeight < 660 || size.width < 375
+    }
+
+    var horizontalPadding: CGFloat {
+        min(32, max(24, size.width * 0.06))
+    }
+
+    var contentWidth: CGFloat {
+        min(440, max(0, size.width - horizontalPadding * 2))
+    }
+
+    var sectionSpacing: CGFloat { isCompact ? 12 : 24 }
+    var controlSpacing: CGFloat { isCompact ? 8 : 16 }
+    var bottomPadding: CGFloat { isCompact ? 4 : 12 }
+
+    var artworkSide: CGFloat {
+        let controls = isCompact ? 320 : 368
+        let verticalGaps = sectionSpacing * 2 + controlSpacing * 3
+        return max(1, min(
+            size.width - horizontalPadding * 2,
+            availableHeight - controls - verticalGaps
+        ))
+    }
+}
+
 private struct PlayerArtworkPlaceholder: View {
     let side: CGFloat
 
@@ -529,15 +630,55 @@ private struct PlayerArtworkPlaceholder: View {
     }
 }
 
+private struct PlayerTransportButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(Color.white.opacity(isEnabled ? 1 : 0.38))
+            .brightness(configuration.isPressed ? 0.14 : 0)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
+    }
+}
+
 private struct PlayerVolumeControl: UIViewRepresentable {
+    @Binding var isAdjusting: Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isAdjusting: $isAdjusting)
+    }
+
     func makeUIView(context: Context) -> MPVolumeView {
         let view = MPVolumeView()
         view.showsRouteButton = false
-        view.tintColor = .systemIndigo
+        view.tintColor = .white
+        let clearThumb = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24))
+            .image { _ in }
+        view.setVolumeThumbImage(clearThumb, for: .normal)
+        view.setVolumeThumbImage(clearThumb, for: .highlighted)
+        if let slider = view.subviews.compactMap({ $0 as? UISlider }).first {
+            slider.addTarget(context.coordinator, action: #selector(Coordinator.begin), for: .touchDown)
+            slider.addTarget(context.coordinator, action: #selector(Coordinator.end),
+                             for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        }
         return view
     }
 
     func updateUIView(_ view: MPVolumeView, context: Context) {}
+
+    @MainActor
+    final class Coordinator: NSObject {
+        private let isAdjusting: Binding<Bool>
+
+        init(isAdjusting: Binding<Bool>) {
+            self.isAdjusting = isAdjusting
+        }
+
+        @objc func begin() { isAdjusting.wrappedValue = true }
+        @objc func end() { isAdjusting.wrappedValue = false }
+    }
 }
 
 private struct PlayerRoutePicker: UIViewRepresentable {
@@ -689,9 +830,15 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     }
 
     private var expandedArtworkSide: CGFloat {
-        let availableHeight = view.bounds.height - view.safeAreaInsets.top - view.safeAreaInsets.bottom
-        let controlsHeight: CGFloat = availableHeight < 660 ? 330 : 390
-        return max(1, min(view.bounds.width - 48, availableHeight * 0.48, availableHeight - controlsHeight))
+        AppleMusicPlayerLayout(
+            size: view.bounds.size,
+            safeArea: EdgeInsets(
+                top: view.safeAreaInsets.top,
+                leading: view.safeAreaInsets.left,
+                bottom: view.safeAreaInsets.bottom,
+                trailing: view.safeAreaInsets.right
+            )
+        ).artworkSide
     }
 
     private var playerContent: VialPlayerView {
@@ -862,12 +1009,23 @@ private enum MediaCoreUIProbe {
             ("封面背景", "_TtC11MediaCoreUI37NowPlayingCustomArtworkBackgroundView"),
             ("歌名", "NowPlayingTrackTitleStackView"),
             ("进度", "_TtC5Music17PlayerTimeControl"),
+            ("进度滑轨", "_TtC11MusicCoreUI10SliderView"),
             ("播放按钮", "_TtC5Music25NowPlayingTransportButton"),
             ("音量", "_TtC5Music12VolumeSlider"),
+            ("播放按钮基类", "MPButton"),
+            ("音量控制器", "MPVolumeController"),
+            ("输出路由按钮", "MPRouteButton"),
+            ("收起白条", "_UIGrabber"),
         ]
         return controls.map { label, name in
-            let status = NSClassFromString(name) is UIView.Type ? "类可解析" : "类不可解析"
-            return "\(label) · \(status)"
+            guard let type = NSClassFromString(name) else {
+                return "\(label) · 类不可解析"
+            }
+            guard let imageName = class_getImageName(type) else {
+                return "\(label) · 类可解析"
+            }
+            let image = URL(fileURLWithPath: String(cString: imageName)).lastPathComponent
+            return "\(label) · 类可解析 · \(image)"
         }.joined(separator: "\n")
     }
 
