@@ -587,6 +587,36 @@ struct VialActionRow: View {
 
 #if DEBUG
 @MainActor
+private enum MediaCoreUIProbe {
+    private static var handle: UnsafeMutableRawPointer?
+
+    static func run() -> String {
+        let path = "/System/Library/PrivateFrameworks/MediaCoreUI.framework/MediaCoreUI"
+        let runtime = "iOS \(UIDevice.current.systemVersion)"
+        if handle == nil {
+            handle = dlopen(path, RTLD_NOW | RTLD_LOCAL)
+        }
+        guard let handle else {
+            let error = dlerror().map { String(cString: $0) } ?? "未知错误"
+            return "\(runtime)\n加载失败\n\(error)"
+        }
+
+        // Mach-O adds an underscore to the Swift symbols shown in the export dump.
+        let symbols: [(String, String)] = [
+            ("NowPlayingController 协议描述符", "$s11MediaCoreUI20NowPlayingControllerMp"),
+            ("makeMiniPlayer(configuration:)", "$s11MediaCoreUI20NowPlayingControllerPAAE14makeMiniPlayer13configurationSo06UIViewF0CAA0de10StandalonehI13ConfigurationV_tF"),
+            ("makeFullWindowPlayer(configuration:)", "$s11MediaCoreUI20NowPlayingControllerPAAE20makeFullWindowPlayer13configurationSo06UIViewF0CAA0de10StandalonehiJ13ConfigurationV_tF"),
+            ("install(in:configuration:)", "$s11MediaCoreUI20NowPlayingControllerPAAE7install2in13configurationAA0dE12InstallationCyxGSo08UITabBarF0C_AA0deJ13ConfigurationVtF"),
+        ]
+        let results = symbols.map { label, symbol in
+            let status = dlsym(handle, symbol) == nil ? "未解析" : "已解析"
+            return "\(label) · \(status)"
+        }
+        return ([runtime, "加载成功"] + results).joined(separator: "\n")
+    }
+}
+
+@MainActor
 private enum MusicUIProbe {
     private static let imagePath = "/System/Library/PrivateFrameworks/MusicUI.framework/MusicUI"
     private static var handle: UnsafeMutableRawPointer?
@@ -653,6 +683,7 @@ private enum MusicUIProbe {
 private struct VialDebugSettingsView: View {
     #if DEBUG
     @State private var musicUIProbeResult: String?
+    @State private var mediaCoreUIProbeResult: String?
     #endif
     private var miniArtwork = MiniPlayerArtworkSettings()
     private var grabberSettings = PlayerGrabberSettings()
@@ -690,6 +721,16 @@ private struct VialDebugSettingsView: View {
                 }
                 if let musicUIProbeResult {
                     Text(verbatim: musicUIProbeResult)
+                        .font(.footnote.monospaced())
+                        .textSelection(.enabled)
+                }
+            }
+            Section("MediaCoreUI.framework") {
+                Button("检查播放器入口", systemImage: "checkmark.circle") {
+                    mediaCoreUIProbeResult = MediaCoreUIProbe.run()
+                }
+                if let mediaCoreUIProbeResult {
+                    Text(verbatim: mediaCoreUIProbeResult)
                         .font(.footnote.monospaced())
                         .textSelection(.enabled)
                 }
