@@ -3,6 +3,8 @@ import UIKit
 import Observation
 import MediaPlayer
 import Combine
+import ObjectiveC
+import Darwin
 
 @main
 struct VialApp: App {
@@ -201,6 +203,8 @@ private struct VialTabsView: View {
     let preferences: VialNavigationPreferences
     @Binding var selection: VialTab
     @State private var playerSource: UIView?
+    @State private var playback = VialPlayback()
+    private let playbackClock = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
     private var miniArtwork = MiniPlayerArtworkSettings()
 
     init(preferences: VialNavigationPreferences, selection: Binding<VialTab>) {
@@ -231,11 +235,11 @@ private struct VialTabsView: View {
                     openPlayer()
                 } label: {
                     HStack(alignment: .center, spacing: 0) {
-                        PlayerArtworkPlaceholder(side: CGFloat(miniArtwork.side))
+                        PlayerArtworkPlaceholder(side: CGFloat(miniArtwork.side), image: playback.artwork)
                         .accessibilityHidden(true)
                         .padding(.leading, CGFloat(miniArtwork.leading))
                         .padding(.trailing, CGFloat(miniArtwork.trailing))
-                        Text("未在播放")
+                        Text(playback.item?.title ?? "未在播放")
                             .font(.system(size: 14, weight: .medium))
                             .lineLimit(1)
                     }
@@ -244,12 +248,14 @@ private struct VialTabsView: View {
                 }
                 .accessibilityHint("打开全屏播放器")
 
-                Button("播放", systemImage: "play.fill") {}
+                Button(playback.isPlaying ? "暂停" : "播放",
+                       systemImage: playback.isPlaying ? "pause.fill" : "play.fill",
+                       action: playback.toggle)
                     .frame(minWidth: 44, minHeight: 44)
-                    .disabled(true)
-                Button("下一首", systemImage: "forward.fill") {}
+                    .disabled(playback.item == nil)
+                Button("下一首", systemImage: "forward.fill", action: playback.next)
                     .frame(minWidth: 44, minHeight: 44)
-                    .disabled(true)
+                    .disabled(playback.item == nil)
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.plain)
@@ -258,6 +264,8 @@ private struct VialTabsView: View {
                 PlayerSourceMarker { playerSource = $0 }
             }
         }
+        .onAppear(perform: playback.refresh)
+        .onReceive(playbackClock) { _ in playback.refresh() }
         .onChange(of: preferences.visibleTabs) { _, tabs in
             if !tabs.contains(selection) { selection = tabs.first ?? .search }
         }
@@ -269,6 +277,7 @@ private struct VialTabsView: View {
               presenter.presentedViewController == nil, !source.bounds.isEmpty else { return }
         let controller = PlayerPanelController(
             source: source,
+            playback: playback,
             artworkSide: CGFloat(miniArtwork.side),
             artworkLeading: CGFloat(miniArtwork.leading)
         )
@@ -316,17 +325,193 @@ private struct PlayerGrabberSettings: DynamicProperty {
     }
 }
 
+@MainActor
+@Observable
+private final class VialPlayback {
+    private let player = MPMusicPlayerController.systemMusicPlayer
+    private(set) var item: MPMediaItem?
+    private(set) var artwork: UIImage?
+    private(set) var isPlaying = false
+    private(set) var position = 0.0
+    private(set) var canSeek = false
+    private(set) var volume: Float?
+    private(set) var shuffles = false
+    private(set) var repeatMode: MPMusicRepeatMode = .none
+
+    var duration: Double {
+        let duration = item?.playbackDuration ?? 0
+        return duration.isFinite ? max(0, duration) : 0
+    }
+
+    func refresh() {
+        let authorized = MPMediaLibrary.authorizationStatus() == .authorized
+        let nowPlaying = authorized ? Self.privateObject(player, "_nowPlaying") : nil
+        let current = nowPlaying.flatMap { Self.privateObject($0, "item") } as? MPMediaItem
+        if current?.persistentID != item?.persistentID {
+            item = current
+            artwork = current?.artwork?.image(at: CGSize(width: 1000, height: 1000))
+        }
+        let snapshot = current == nil ? nil : Self.privateObject(player, "serverTimeSnapshot")
+        isPlaying = current != nil && player.playbackState == .playing
+        let selector = NSSelectorFromString("currentTime")
+        var time = 0.0
+        canSeek = false
+        if let snapshot, let method = Self.privateMethod(snapshot, selector, returns: ["d"]) {
+            typealias Getter = @convention(c) (AnyObject, Selector) -> Double
+            time = unsafeBitCast(method_getImplementation(method), to: Getter.self)(snapshot, selector)
+            canSeek = duration > 0 && time.isFinite
+        }
+        position = time.isFinite ? min(duration, max(0, time)) : 0
+        let volumeSelector = NSSelectorFromString("volumeValue")
+        if let controller = Self.privateObject(player, "volumeController"),
+           Self.privateMethod(controller, NSSelectorFromString("setVolumeValue:"), returns: ["v"], argument: ["f"]) != nil,
+           let method = Self.privateMethod(controller, volumeSelector, returns: ["f"]) {
+            typealias Getter = @convention(c) (AnyObject, Selector) -> Float
+            let value = unsafeBitCast(method_getImplementation(method), to: Getter.self)(controller, volumeSelector)
+            volume = value.isFinite ? min(1, max(0, value)) : nil
+        } else {
+            volume = nil
+        }
+        shuffles = current != nil && (player.shuffleMode == .songs || player.shuffleMode == .albums)
+        repeatMode = current == nil ? .none : player.repeatMode
+    }
+
+    func toggle() {
+        guard item != nil else { return }
+        if isPlaying {
+            let selector = NSSelectorFromString("pauseWithFadeoutDuration:")
+            guard let method = Self.privateMethod(player, selector, returns: ["v"], argument: ["d"]) else { return }
+            typealias Pause = @convention(c) (AnyObject, Selector, Double) -> Void
+            unsafeBitCast(method_getImplementation(method), to: Pause.self)(player, selector, 0)
+        } else {
+            player.play()
+        }
+        refresh()
+    }
+
+    func previous() {
+        guard item != nil else { return }
+        let selector = NSSelectorFromString("skipToBeginningOrPreviousItem")
+        guard let method = Self.privateMethod(player, selector, returns: ["v"]) else { return }
+        typealias Action = @convention(c) (AnyObject, Selector) -> Void
+        unsafeBitCast(method_getImplementation(method), to: Action.self)(player, selector)
+        refresh()
+    }
+
+    func next() {
+        guard item != nil else { return }
+        player.skipToNextItem()
+        refresh()
+    }
+
+    func seek(to value: Double) {
+        guard canSeek, duration > 0, value.isFinite else { return }
+        let time = min(duration, max(0, value))
+        player.currentPlaybackTime = time
+        position = time
+    }
+
+    func setVolume(_ value: Float) {
+        let selector = NSSelectorFromString("setVolumeValue:")
+        guard value.isFinite, let controller = Self.privateObject(player, "volumeController"),
+              let method = Self.privateMethod(controller, selector, returns: ["v"], argument: ["f"]) else { return }
+        typealias Setter = @convention(c) (AnyObject, Selector, Float) -> Void
+        let volume = min(1, max(0, value))
+        unsafeBitCast(method_getImplementation(method), to: Setter.self)(controller, selector, volume)
+        self.volume = volume
+    }
+
+    private static func privateObject(_ object: NSObject, _ name: String) -> NSObject? {
+        let selector = NSSelectorFromString(name)
+        guard let method = privateMethod(object, selector, returns: ["@"]) else { return nil }
+        typealias Getter = @convention(c) (AnyObject, Selector) -> Unmanaged<AnyObject>?
+        return unsafeBitCast(method_getImplementation(method), to: Getter.self)(object, selector)?
+            .takeUnretainedValue() as? NSObject
+    }
+
+    struct QueueEntry: Identifiable {
+        let id: UInt
+        let title: String
+        let artist: String?
+    }
+
+    func upcomingItems() -> [QueueEntry]? {
+        guard item != nil else { return [] }
+
+        let countSelector = NSSelectorFromString("numberOfItems")
+        let indexSelector = NSSelectorFromString("indexOfNowPlayingItem")
+        let itemSelector = NSSelectorFromString("nowPlayingItemAtIndex:")
+        guard let countMethod = Self.privateMethod(player, countSelector, returns: ["q", "Q"]),
+              let indexMethod = Self.privateMethod(player, indexSelector, returns: ["Q"]),
+              let itemMethod = Self.privateMethod(player, itemSelector, returns: ["@"], argument: ["q", "Q"]) else {
+            return nil
+        }
+
+        typealias IndexGetter = @convention(c) (AnyObject, Selector) -> UInt
+        typealias ItemGetter = @convention(c) (AnyObject, Selector, UInt) -> Unmanaged<AnyObject>?
+        let count = unsafeBitCast(method_getImplementation(countMethod), to: IndexGetter.self)(player, countSelector)
+        let current = unsafeBitCast(method_getImplementation(indexMethod), to: IndexGetter.self)(player, indexSelector)
+        guard count <= UInt(Int.max), current < count else { return nil }
+        let first = current + 1
+        let end = first + min(count - first, 50)
+        let lookup = unsafeBitCast(method_getImplementation(itemMethod), to: ItemGetter.self)
+
+        var entries: [QueueEntry] = []
+        for index in first..<end {
+            guard let queued = lookup(player, itemSelector, index)?.takeUnretainedValue() as? MPMediaItem else {
+                return nil
+            }
+            entries.append(QueueEntry(id: index, title: queued.title ?? "未知曲目", artist: queued.artist))
+        }
+        return entries
+    }
+
+    fileprivate static func privateMethod(_ object: NSObject, _ selector: Selector, returns: [String],
+                                          argument: [String] = []) -> Method? {
+        guard let method = class_getInstanceMethod(type(of: object), selector),
+              method_getNumberOfArguments(method) == (argument.isEmpty ? 2 : 3),
+              let returnType = method_copyReturnType(method) else { return nil }
+        defer { free(returnType) }
+        guard returns.contains(String(cString: returnType)) else { return nil }
+        if !argument.isEmpty {
+            guard let argumentType = method_copyArgumentType(method, 2) else { return nil }
+            defer { free(argumentType) }
+            guard argument.contains(String(cString: argumentType)) else { return nil }
+        }
+        return method
+    }
+
+    func toggleShuffle() {
+        guard item != nil else { return }
+        player.shuffleMode = shuffles ? .off : .songs
+        refresh()
+    }
+
+    func cycleRepeat() {
+        guard item != nil else { return }
+        switch repeatMode {
+        case .all: player.repeatMode = .one
+        case .one: player.repeatMode = .none
+        default: player.repeatMode = .all
+        }
+        refresh()
+    }
+}
+
 private struct VialPlayerView: View {
+    let playback: VialPlayback
     let dismiss: () -> Void
     let artworkHeight: CGFloat
     let updateArtwork: (UIImage?) -> Void
-    @State private var item: MPMediaItem?
-    @State private var artworkImage: UIImage?
-    @Environment(\.displayScale) private var displayScale
-    private let clock = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+    @State private var seekPosition: Double?
+    @State private var isSeeking = false
+    @State private var showsQueue = false
+    @State private var queueEntries: [VialPlayback.QueueEntry]?
     private var grabberSettings = PlayerGrabberSettings()
 
-    init(dismiss: @escaping () -> Void, artworkHeight: CGFloat, updateArtwork: @escaping (UIImage?) -> Void) {
+    init(playback: VialPlayback, dismiss: @escaping () -> Void, artworkHeight: CGFloat,
+         updateArtwork: @escaping (UIImage?) -> Void) {
+        self.playback = playback
         self.dismiss = dismiss
         self.artworkHeight = artworkHeight
         self.updateArtwork = updateArtwork
@@ -334,7 +519,7 @@ private struct VialPlayerView: View {
 
     var body: some View {
         GeometryReader { viewport in
-            let layout = AppleMusicPlayerLayout(
+            let layout = VialPlayerLayout(
                 size: viewport.size,
                 safeArea: viewport.safeAreaInsets
             )
@@ -343,13 +528,16 @@ private struct VialPlayerView: View {
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(item?.title ?? "未在播放").font(.title2.bold()).lineLimit(1)
-                    if let artist = item?.artist {
+                    Text(playback.item?.title ?? "未在播放").font(.title2.bold()).lineLimit(1)
+                    if let artist = playback.item?.artist {
                         Text(artist).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 .frame(maxWidth: layout.contentWidth, alignment: .leading)
                 .padding(.horizontal, layout.horizontalPadding)
+                playbackDeck
+                    .frame(maxWidth: layout.contentWidth)
+                    .padding(.horizontal, layout.horizontalPadding)
             }
             .frame(maxWidth: .infinity)
             .frame(maxHeight: .infinity, alignment: .top)
@@ -367,7 +555,7 @@ private struct VialPlayerView: View {
                     endPoint: .bottom
                 )
                 .overlay {
-                    if let artworkImage {
+                    if let artworkImage = playback.artwork {
                         GeometryReader { background in
                             Image(uiImage: artworkImage)
                                 .resizable()
@@ -392,21 +580,124 @@ private struct VialPlayerView: View {
         }
             .environment(\.colorScheme, .dark)
             .accessibilityAddTraits(.isModal)
-            .onAppear(perform: refresh)
-            .onReceive(clock) { _ in refresh() }
+            .onChange(of: playback.artwork, initial: true) { _, image in updateArtwork(image) }
+            .onChange(of: playback.item?.persistentID) { _, _ in
+                seekPosition = nil
+                if showsQueue { queueEntries = playback.upcomingItems() }
+            }
+            .sheet(isPresented: $showsQueue) {
+                queueSheet
+            }
     }
 
-    private func refresh() {
-        let currentItem = MPMediaLibrary.authorizationStatus() == .authorized
-            ? MPMusicPlayerController.systemMusicPlayer.nowPlayingItem
-            : nil
-        if item?.persistentID != currentItem?.persistentID {
-            item = currentItem
-            let side = max(1, artworkHeight - 48) * displayScale
-            let image = currentItem?.artwork?.image(at: CGSize(width: side, height: side))
-            artworkImage = image
-            updateArtwork(image)
+    private var playbackDeck: some View {
+        VStack(spacing: 10) {
+            Slider(value: Binding(
+                get: { min(playback.duration, seekPosition ?? playback.position) },
+                set: { value in
+                    if isSeeking { seekPosition = value } else { playback.seek(to: value) }
+                }
+            ), in: 0...max(1, playback.duration), onEditingChanged: { editing in
+                isSeeking = editing
+                if !editing, let seekPosition {
+                    playback.seek(to: seekPosition)
+                    self.seekPosition = nil
+                }
+            })
+            .accessibilityLabel("播放进度")
+            .disabled(!playback.canSeek)
+
+            HStack {
+                Text(timeLabel(seekPosition ?? playback.position))
+                Spacer()
+                Text(timeLabel(playback.duration))
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                Button("随机播放", systemImage: "shuffle", action: playback.toggleShuffle)
+                    .tint(playback.shuffles ? Color.indigo : Color.secondary)
+                    .accessibilityAddTraits(playback.shuffles ? .isSelected : [])
+                Button("上一首", systemImage: "backward.end.fill", action: playback.previous)
+                Button(playback.isPlaying ? "暂停" : "播放",
+                       systemImage: playback.isPlaying ? "pause.fill" : "play.fill",
+                       action: playback.toggle)
+                    .buttonStyle(.borderedProminent)
+                Button("下一首", systemImage: "forward.end.fill", action: playback.next)
+                Button("循环播放", systemImage: playback.repeatMode == .one ? "repeat.1" : "repeat",
+                       action: playback.cycleRepeat)
+                    .tint(playback.repeatMode == .one || playback.repeatMode == .all ? Color.indigo : Color.secondary)
+                    .accessibilityValue(playback.repeatMode == .one ? "单曲循环" : playback.repeatMode == .all ? "全部循环" : "关闭")
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+            .disabled(playback.item == nil)
+
+            HStack(spacing: 8) {
+                Button {
+                    queueEntries = playback.upcomingItems()
+                    showsQueue = true
+                } label: {
+                    Image(systemName: "list.bullet")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("播放队列")
+                .disabled(playback.item == nil)
+
+                Slider(value: Binding(
+                    get: { playback.volume ?? 0 },
+                    set: playback.setVolume
+                ), in: 0...1)
+                .accessibilityLabel("音量")
+                .disabled(playback.volume == nil)
+
+                VialAudioRoutePicker()
+                    .frame(width: 44, height: 44)
+            }
         }
+        .padding(14)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
+    }
+
+    private var queueSheet: some View {
+        NavigationStack {
+            Group {
+                if let queueEntries {
+                    if queueEntries.isEmpty {
+                        ContentUnavailableView("没有后续曲目", systemImage: "list.bullet")
+                    } else {
+                        List(queueEntries) { entry in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(entry.title)
+                                if let artist = entry.artist {
+                                    Text(artist)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    ContentUnavailableView("暂时无法读取队列", systemImage: "list.bullet")
+                }
+            }
+            .navigationTitle("接下来播放")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { showsQueue = false }
+                }
+            }
+        }
+    }
+
+    private func timeLabel(_ time: Double) -> String {
+        let seconds = Int(time.rounded(.down))
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 
     private var grabber: some View {
@@ -425,7 +716,7 @@ private struct VialPlayerView: View {
     }
 }
 
-private struct AppleMusicPlayerLayout {
+private struct VialPlayerLayout {
     let size: CGSize
     let safeArea: EdgeInsets
 
@@ -447,7 +738,6 @@ private struct AppleMusicPlayerLayout {
 
     var sectionSpacing: CGFloat { isCompact ? 12.0 : 24.0 }
     var artworkSide: CGFloat {
-        // Keep the established artwork size while the control area is empty.
         let reservedHeight: CGFloat = isCompact ? 368 : 464
         let availableWidth = max(0, size.width - horizontalPadding * 2)
         let remainingHeight = availableHeight - reservedHeight
@@ -456,19 +746,77 @@ private struct AppleMusicPlayerLayout {
     }
 }
 
+private struct VialAudioRoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> RouteButton {
+        let button = RouteButton(frame: .zero)
+        button.setImage(UIImage(systemName: "airplay.audio"), for: .normal)
+        button.accessibilityLabel = "音频输出"
+        button.isEnabled = NSClassFromString("MPMediaControls") != nil
+        button.addTarget(button, action: #selector(RouteButton.openRoutePicker), for: .touchUpInside)
+        return button
+    }
+
+    func updateUIView(_ view: RouteButton, context: Context) {}
+
+    final class RouteButton: UIButton {
+        private var mediaControls: NSObject?
+
+        @objc func openRoutePicker() {
+            guard window != nil else { return }
+            if mediaControls == nil, let type = NSClassFromString("MPMediaControls") {
+                let selector = NSSelectorFromString("new")
+                guard let method = class_getClassMethod(type, selector) else { return }
+                typealias Factory = @convention(c) (AnyObject, Selector) -> Unmanaged<AnyObject>?
+                mediaControls = unsafeBitCast(method_getImplementation(method), to: Factory.self)(
+                    type as AnyObject, selector
+                )?.takeRetainedValue() as? NSObject
+            }
+            guard let mediaControls else { return }
+            let sourceSelector = NSSelectorFromString("setSourceView:")
+            let presentSelector = NSSelectorFromString("present")
+            guard let setSource = VialPlayback.privateMethod(mediaControls, sourceSelector, returns: ["v"], argument: ["@"]),
+                  let present = VialPlayback.privateMethod(mediaControls, presentSelector, returns: ["v"]) else { return }
+
+            typealias SetSource = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
+            typealias Present = @convention(c) (AnyObject, Selector) -> Void
+            let assignSource = unsafeBitCast(method_getImplementation(setSource), to: SetSource.self)
+            // The picker retains its source view. Use the parent as the anchor and release it when the player leaves the window.
+            assignSource(mediaControls, sourceSelector, superview)
+            unsafeBitCast(method_getImplementation(present), to: Present.self)(mediaControls, presentSelector)
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window == nil, let mediaControls else { return }
+            let sourceSelector = NSSelectorFromString("setSourceView:")
+            if let source = VialPlayback.privateMethod(mediaControls, sourceSelector, returns: ["v"], argument: ["@"]) {
+                typealias SetSource = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
+                unsafeBitCast(method_getImplementation(source), to: SetSource.self)(mediaControls, sourceSelector, nil)
+            }
+            self.mediaControls = nil
+        }
+    }
+}
+
 private struct PlayerArtworkPlaceholder: View {
     let side: CGFloat
+    let image: UIImage?
 
     var body: some View {
-        RoundedRectangle(cornerRadius: side * 7 / 32)
-            .fill(Color(uiColor: .systemGray4))
-            .overlay {
-                Image(systemName: "music.note")
-                    .font(.system(size: max(1, side * 15 / 32), weight: .medium))
+        ZStack {
+            Color.indigo.opacity(0.24)
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: "waveform")
+                    .font(.system(size: side * 0.46, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
             }
-            .frame(width: side, height: side)
+        }
+        .frame(width: side, height: side)
+        .clipShape(.rect(cornerRadius: side * 7 / 32))
     }
 }
 
@@ -536,11 +884,12 @@ private struct PlayerSourceMarker: UIViewRepresentable {
 
 private final class PlayerPanelController: UIViewController, UIGestureRecognizerDelegate {
     private weak var source: UIView?
+    private let playback: VialPlayback
     private let artworkSide: CGFloat
     private let artworkLeading: CGFloat
     private let panel = UIView()
     private let artwork = UIView()
-    private let symbol = UIImageView(image: UIImage(systemName: "music.note"))
+    private let symbol = UIImageView(image: UIImage(systemName: "waveform"))
     private var content: UIHostingController<VialPlayerView>?
     private var animator: UIViewPropertyAnimator?
     private var opened = false
@@ -549,8 +898,9 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     private var lastLayoutSize: CGSize = .zero
     private var lastSafeAreaInsets: UIEdgeInsets = .zero
 
-    init(source: UIView, artworkSide: CGFloat, artworkLeading: CGFloat) {
+    init(source: UIView, playback: VialPlayback, artworkSide: CGFloat, artworkLeading: CGFloat) {
         self.source = source
+        self.playback = playback
         self.artworkSide = artworkSide
         self.artworkLeading = artworkLeading
         super.init(nibName: nil, bundle: nil)
@@ -592,6 +942,7 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         host.didMove(toParent: self)
         content = host
         panel.addSubview(artwork)
+        setArtwork(playback.artwork)
         layoutPanel(expanded: true)
         lastLayoutSize = view.bounds.size
         lastSafeAreaInsets = view.safeAreaInsets
@@ -609,7 +960,7 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     }
 
     private var expandedArtworkSide: CGFloat {
-        AppleMusicPlayerLayout(
+        VialPlayerLayout(
             size: view.bounds.size,
             safeArea: EdgeInsets(
                 top: view.safeAreaInsets.top,
@@ -622,6 +973,7 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
 
     private var playerContent: VialPlayerView {
         VialPlayerView(
+            playback: playback,
             dismiss: { [weak self] in self?.closePlayer() },
             artworkHeight: expandedArtworkSide + 48,
             updateArtwork: { [weak self] artwork in self?.setArtwork(artwork) }
@@ -629,7 +981,8 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     }
 
     private func setArtwork(_ image: UIImage?) {
-        symbol.image = image ?? UIImage(systemName: "music.note")
+        artwork.backgroundColor = image == nil ? UIColor.systemIndigo.withAlphaComponent(0.24) : .clear
+        symbol.image = image ?? UIImage(systemName: "waveform")
         symbol.contentMode = image == nil ? .scaleAspectFit : .scaleAspectFill
         layoutArtworkImage(side: artwork.bounds.width)
     }
