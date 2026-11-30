@@ -1,10 +1,10 @@
 name: Build (dev)
 
-# Workflow-only changes do not trigger a build; VERSION changes do.
 on:
   push:
     branches: [dev]
     paths:
+      - ".github/workflows/build-dev.yml"
       - 'Vial/**'
       - 'Vial.xcodeproj/**'
       - 'Settings.bundle/**'
