@@ -804,6 +804,15 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
 
         artwork.backgroundColor = .systemGray4
         artwork.clipsToBounds = true
+        #if DEBUG
+        if let background = MediaCoreUIProbe.makeArtworkBackground() {
+            background.frame = artwork.bounds
+            background.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            background.isUserInteractionEnabled = false
+            background.accessibilityElementsHidden = true
+            artwork.addSubview(background)
+        }
+        #endif
         symbol.tintColor = .secondaryLabel
         symbol.contentMode = .scaleAspectFit
         artwork.addSubview(symbol)
