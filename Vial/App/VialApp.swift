@@ -469,12 +469,12 @@ private final class VialPlayback {
     fileprivate static func privateMethod(_ object: NSObject, _ selector: Selector, returns: [String],
                                           argument: [String] = []) -> Method? {
         guard let method = class_getInstanceMethod(type(of: object), selector),
-              method_getNumberOfArguments(method) == (argument.isEmpty ? 2 : 3),
-              let returnType = method_copyReturnType(method) else { return nil }
+              method_getNumberOfArguments(method) == (argument.isEmpty ? 2 : 3) else { return nil }
+        let returnType = method_copyReturnType(method)
         defer { free(returnType) }
         guard returns.contains(String(cString: returnType)) else { return nil }
         if !argument.isEmpty {
-            guard let argumentType = method_copyArgumentType(method, 2) else { return nil }
+            let argumentType = method_copyArgumentType(method, 2)
             defer { free(argumentType) }
             guard argument.contains(String(cString: argumentType)) else { return nil }
         }
