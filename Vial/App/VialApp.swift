@@ -637,10 +637,15 @@ private enum MusicUIProbe {
         return [
             runtime,
             "加载成功；Objective-C 类：\(count)，已解析：\(chains.count)。",
-            "播放器相关类的继承链（\(inheritance.count)）\n" + (inheritance.isEmpty ? "无" : inheritance.joined(separator: "\n")),
-            "UIViewController 子类（\(controllers.count)）\n" + (controllers.isEmpty ? "无" : controllers.joined(separator: "\n")),
-            "UIView 子类（\(views.count)）\n" + (views.isEmpty ? "无" : views.joined(separator: "\n")),
+            reportSection("播放器相关类的继承链", entries: inheritance),
+            reportSection("UIViewController 子类", entries: controllers),
+            reportSection("UIView 子类", entries: views),
         ].joined(separator: "\n\n")
+    }
+
+    private static func reportSection(_ title: String, entries: [String]) -> String {
+        let body = entries.isEmpty ? "无" : entries.joined(separator: "\n")
+        return "\(title)（\(entries.count)）\n\(body)"
     }
 }
 #endif
