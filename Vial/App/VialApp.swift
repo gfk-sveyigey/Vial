@@ -208,6 +208,11 @@ private struct VialTabsView: View {
     @State private var playerSource: UIView?
     private var miniArtwork = MiniPlayerArtworkSettings()
 
+    init(preferences: VialNavigationPreferences, selection: Binding<VialTab>) {
+        self.preferences = preferences
+        self._selection = selection
+    }
+
     var body: some View {
         TabView(selection: $selection) {
             ForEach(preferences.visibleTabs.filter { $0 != .search }) { tab in
@@ -335,6 +340,12 @@ private struct VialPlayerView: View {
         return value.isFinite ? max(0, value) : 0
     }
     private var grabberSettings = PlayerGrabberSettings()
+
+    init(dismiss: @escaping () -> Void, artworkHeight: CGFloat, updateArtwork: @escaping (MPMediaItemArtwork?) -> Void) {
+        self.dismiss = dismiss
+        self.artworkHeight = artworkHeight
+        self.updateArtwork = updateArtwork
+    }
 
     var body: some View {
         GeometryReader { viewport in
