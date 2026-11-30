@@ -11,7 +11,7 @@ permissions:
 jobs:
   build-and-release:
     if: github.event.pull_request.merged == true
-    runs-on: xcode-27
+    runs-on: macos-26
 
     steps:
       - name: Checkout
@@ -20,25 +20,10 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Verify Xcode 27 and Swift 6.3 toolchain
-        run: |
-          set -e
-          xcodebuild -version
-          xcrun swift --version
-
-          xcodebuild -version | grep -Eq '^Xcode 27([.]|$)' || {
-            echo "::error::Expected Xcode 27"
-            exit 1
-          }
-
-          SWIFT_VERSION="$(xcrun swift --version | sed -nE 's/^Apple Swift version ([0-9]+\.[0-9]+).*/\1/p' | head -1)"
-          if [ -z "$SWIFT_VERSION" ] || ! awk -F. -v version="$SWIFT_VERSION" 'BEGIN {
-            split(version, v, ".")
-            exit !((v[1] + 0) > 6 || ((v[1] + 0) == 6 && (v[2] + 0) >= 3))
-          }'; then
-            echo "::error::Swift 6.3 or newer is required; found ${SWIFT_VERSION:-unknown}"
-            exit 1
-          fi
+      - name: Select Xcode 26.6
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.6'
 
       - name: Validate project inputs
         run: |

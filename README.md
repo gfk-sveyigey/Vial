@@ -11,4 +11,4 @@ iOS 应用，Bundle Identifier：`com.aholic.vial`。最低支持 iOS 26.0，版
 - `.github/workflows/build-dev.yml`：向 `dev` 推送应用、工程、设置 bundle 或 `VERSION` 更改时构建 Debug unsigned IPA，也支持手动触发。
 - `.github/workflows/build-and-release.yml`：PR 合并到 `main` 后，以 `VERSION` 创建 GitHub Release，并附带 unsigned IPA 和 SHA256。
 
-构建需 Xcode 27 / Swift 6.3，最低部署版本为 iOS 26.0。
+CI 使用 macOS 26 和 Xcode 26.6，最低部署版本为 iOS 26.0。

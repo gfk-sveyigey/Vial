@@ -77,8 +77,8 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
-				LastUpgradeCheck = 2700;
-				TargetAttributes = {A10000000000000000000009 = {CreatedOnToolsVersion = 27.0; };};
+				LastUpgradeCheck = 2660;
+				TargetAttributes = {A10000000000000000000009 = {CreatedOnToolsVersion = 26.6; };};
 			};
 			buildConfigurationList = A1000000000000000000000E /* Build configuration list for PBXProject "Vial" */;
 			compatibilityVersion = "Xcode 14.0";
