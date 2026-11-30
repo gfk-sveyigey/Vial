@@ -249,11 +249,12 @@ struct VialHeaderScrollView<Content: View>: View {
                         Spacer(minLength: 8)
                         Button(action: showDebug) {
                             Image(systemName: "ladybug")
-                                .font(.system(size: 30, weight: .medium))
-                                .frame(width: 36, height: 36)
+                                .font(.system(size: 20, weight: .medium))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Circle())
                         }
-                        .buttonStyle(.glass)
-                        .buttonBorderShape(.circle)
+                        .buttonStyle(.plain)
+                        .glassEffect(.regular.interactive(), in: Circle())
                         .accessibilityLabel("调试功能")
                     }
                         .foregroundStyle(Color(uiColor: .label))

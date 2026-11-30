@@ -2,13 +2,7 @@ import SwiftUI
 import UIKit
 import Observation
 import MediaPlayer
-import AVKit
 import Combine
-#if DEBUG
-import Darwin
-import ObjectiveC
-import OSLog
-#endif
 
 @main
 struct VialApp: App {
@@ -325,32 +319,14 @@ private struct PlayerGrabberSettings: DynamicProperty {
 private struct VialPlayerView: View {
     let dismiss: () -> Void
     let artworkHeight: CGFloat
-    let showsPanelGradient: Bool
-    @State private var item: MPMediaItem?
-    @State private var elapsed = 0.0
-    @State private var playing = false
-    @State private var seeking = false
-    @GestureState private var isScrubbing = false
-    @State private var isAdjustingVolume = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.layoutDirection) private var layoutDirection
-    @State private var shuffled = false
-    @State private var repeatMode: MPMusicRepeatMode = .none
-    @State private var libraryAuthorization = MPMediaLibrary.authorizationStatus()
     let updateArtwork: (MPMediaItemArtwork?) -> Void
+    @State private var item: MPMediaItem?
     private let clock = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
-    private var player: MPMusicPlayerController { .systemMusicPlayer }
-    private var duration: Double {
-        let value = item?.playbackDuration ?? 0
-        return value.isFinite ? max(0, value) : 0
-    }
     private var grabberSettings = PlayerGrabberSettings()
 
-    init(dismiss: @escaping () -> Void, artworkHeight: CGFloat, showsPanelGradient: Bool,
-         updateArtwork: @escaping (MPMediaItemArtwork?) -> Void) {
+    init(dismiss: @escaping () -> Void, artworkHeight: CGFloat, updateArtwork: @escaping (MPMediaItemArtwork?) -> Void) {
         self.dismiss = dismiss
         self.artworkHeight = artworkHeight
-        self.showsPanelGradient = showsPanelGradient
         self.updateArtwork = updateArtwork
     }
 
@@ -364,59 +340,31 @@ private struct VialPlayerView: View {
                 Color.clear.frame(height: artworkHeight)
                     .accessibilityHidden(true)
 
-                VStack(spacing: layout.controlSpacing) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item?.title ?? "未在播放").font(.title2.bold()).lineLimit(1)
-                        if let artist = item?.artist {
-                            Text(artist).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    progressControls
-                    transportControls
-                    HStack(spacing: 12) {
-                        Image(systemName: "speaker.fill").accessibilityHidden(true)
-                        PlayerVolumeControl(isAdjusting: $isAdjustingVolume).frame(height: 32)
-                        Image(systemName: "speaker.wave.3.fill").accessibilityHidden(true)
-                    }
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .brightness(isAdjustingVolume ? 0.14 : 0)
-                    .scaleEffect(isAdjustingVolume && !reduceMotion ? 1.04 : 1)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isAdjustingVolume)
-                    playbackOptions
-                    if libraryAuthorization == .notDetermined {
-                        Button("连接系统音乐") {
-                            MPMediaLibrary.requestAuthorization { _ in
-                                Task { @MainActor in refresh() }
-                            }
-                        }
-                        .font(.footnote)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item?.title ?? "未在播放").font(.title2.bold()).lineLimit(1)
+                    if let artist = item?.artist {
+                        Text(artist).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: layout.contentWidth)
+                .frame(maxWidth: layout.contentWidth, alignment: .leading)
                 .padding(.horizontal, layout.horizontalPadding)
-                .padding(.bottom, layout.bottomPadding)
             }
             .frame(maxWidth: .infinity)
             .frame(maxHeight: .infinity, alignment: .top)
             .background {
-                if showsPanelGradient {
-                    LinearGradient(
-                        stops: (0...24).map { index in
-                            let position = Double(index) / 24
-                            let gray = (107 - 43 * position * position) / 255
-                            return Gradient.Stop(
-                                color: Color(red: gray, green: gray, blue: gray),
-                                location: CGFloat(position)
-                            )
-                        },
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .ignoresSafeArea()
-                }
+                LinearGradient(
+                    stops: (0...24).map { index in
+                        let position = Double(index) / 24
+                        let gray = (107 - 43 * position * position) / 255
+                        return Gradient.Stop(
+                            color: Color(red: gray, green: gray, blue: gray),
+                            location: CGFloat(position)
+                        )
+                    },
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea()
             }
             .overlay(alignment: .top) { grabber }
         }
@@ -426,162 +374,14 @@ private struct VialPlayerView: View {
             .onReceive(clock) { _ in refresh() }
     }
 
-    private var progressControls: some View {
-        VStack(spacing: 4) {
-            GeometryReader { geometry in
-                let fraction = duration > 0 ? min(1, max(0, elapsed / duration)) : 0
-                let thickness: CGFloat = isScrubbing ? 12 : 6
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.23))
-                    Capsule()
-                        .fill(isScrubbing ? Color.white : Color.indigo)
-                        .frame(width: geometry.size.width * CGFloat(fraction))
-                }
-                .frame(height: thickness)
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .updating($isScrubbing) { _, active, _ in active = duration > 0 }
-                        .onChanged { value in
-                            guard duration > 0 else { return }
-                            seeking = true
-                            elapsed = scrubTime(at: value.location.x, width: geometry.size.width)
-                        }
-                        .onEnded { value in
-                            defer { seeking = false }
-                            guard duration > 0 else { return }
-                            seek(to: scrubTime(at: value.location.x, width: geometry.size.width))
-                        }
-                )
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: isScrubbing)
-            }
-            .frame(height: 32)
-            .disabled(duration <= 0)
-            .onChange(of: isScrubbing) { _, active in
-                if !active { seeking = false }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("播放进度")
-            .accessibilityValue(duration > 0 ? timeLabel(elapsed) : "不可用")
-            .accessibilityAdjustableAction { direction in
-                guard duration > 0 else { return }
-                switch direction {
-                case .increment: seek(to: elapsed + 10)
-                case .decrement: seek(to: elapsed - 10)
-                @unknown default: break
-                }
-            }
-            HStack {
-                Text(duration > 0 ? timeLabel(elapsed) : "—:—")
-                Spacer()
-                Text(duration > 0 ? "−" + timeLabel(duration - elapsed) : "—:—")
-            }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
-        }
-    }
-
-    private func scrubTime(at x: CGFloat, width: CGFloat) -> Double {
-        let fraction = Double(min(1, max(0, x / max(1, width))))
-        return (layoutDirection == .rightToLeft ? 1 - fraction : fraction) * duration
-    }
-
-    private func seek(to time: Double) {
-        guard item != nil, duration > 0 else { return }
-        elapsed = min(duration, max(0, time))
-        player.currentPlaybackTime = elapsed
-    }
-
-    private var transportControls: some View {
-        HStack(spacing: 16) {
-            transportButton("上一首", symbol: "backward.fill") { player.skipToPreviousItem() }
-            transportButton(playing ? "暂停" : "播放", symbol: playing ? "pause.fill" : "play.fill", prominent: true) {
-                if playing { player.pause() } else { player.play() }
-                refresh()
-            }
-            transportButton("下一首", symbol: "forward.fill") { player.skipToNextItem() }
-        }
-        .disabled(item == nil)
-    }
-
-    private func transportButton(
-        _ title: String,
-        symbol: String,
-        prominent: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: prominent ? 27 : 22, weight: .semibold))
-                .contentTransition(.symbolEffect(.replace))
-                .frame(width: prominent ? 72 : 52, height: 52)
-                .background(Color.white.opacity(prominent ? 0.16 : 0.07), in: .rect(cornerRadius: 16))
-        }
-        .buttonStyle(PlayerTransportButtonStyle())
-        .accessibilityLabel(title)
-    }
-
-    private var playbackOptions: some View {
-        HStack {
-            Button("随机播放", systemImage: "shuffle") {
-                player.shuffleMode = shuffled ? .off : .songs
-                refresh()
-            }
-            .tint(shuffled ? Color.indigo : Color.secondary)
-            .accessibilityAddTraits(shuffled ? .isSelected : [])
-            .disabled(item == nil)
-
-            Spacer()
-            PlayerRoutePicker().frame(width: 44, height: 44)
-            Spacer()
-
-            Button("循环播放", systemImage: repeatMode == .one ? "repeat.1" : "repeat") {
-                switch repeatMode {
-                case .none, .default: player.repeatMode = .all
-                case .all: player.repeatMode = .one
-                case .one: player.repeatMode = .none
-                @unknown default: player.repeatMode = .none
-                }
-                refresh()
-            }
-            .tint(repeatMode == .all || repeatMode == .one ? Color.indigo : Color.secondary)
-            .accessibilityValue(repeatMode == .one ? "单曲循环" : repeatMode == .all ? "全部循环" : "关闭")
-            .disabled(item == nil)
-        }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.roundedRectangle)
-    }
-
     private func refresh() {
-        libraryAuthorization = MPMediaLibrary.authorizationStatus()
-        guard libraryAuthorization == .authorized else {
-            if item != nil { updateArtwork(nil) }
-            item = nil
-            elapsed = 0
-            playing = false
-            shuffled = false
-            repeatMode = .none
-            return
-        }
-        let currentItem = player.nowPlayingItem
+        let currentItem = MPMediaLibrary.authorizationStatus() == .authorized
+            ? MPMusicPlayerController.systemMusicPlayer.nowPlayingItem
+            : nil
         if item?.persistentID != currentItem?.persistentID {
             item = currentItem
             updateArtwork(currentItem?.artwork)
         }
-        if !seeking {
-            let time = player.currentPlaybackTime
-            elapsed = time.isFinite ? min(max(0, time), max(0, duration)) : 0
-        }
-        playing = player.playbackState == .playing
-        shuffled = player.shuffleMode == .songs || player.shuffleMode == .albums
-        repeatMode = player.repeatMode
-    }
-
-    private func timeLabel(_ time: Double) -> String {
-        let seconds = Int(max(0, time))
-        return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 
     private var grabber: some View {
@@ -621,14 +421,11 @@ private struct AppleMusicPlayerLayout {
     }
 
     var sectionSpacing: CGFloat { isCompact ? 12.0 : 24.0 }
-    var controlSpacing: CGFloat { isCompact ? 8.0 : 16.0 }
-    var bottomPadding: CGFloat { isCompact ? 4.0 : 12.0 }
-
     var artworkSide: CGFloat {
-        let controls: CGFloat = isCompact ? 320 : 368
-        let verticalGaps = sectionSpacing * 2 + controlSpacing * 3
+        // Keep the established artwork size while the control area is empty.
+        let reservedHeight: CGFloat = isCompact ? 368 : 464
         let availableWidth = max(0, size.width - horizontalPadding * 2)
-        let remainingHeight = availableHeight - controls - verticalGaps
+        let remainingHeight = availableHeight - reservedHeight
         let candidate = min(availableWidth, remainingHeight)
         return max(1, candidate)
     }
@@ -648,68 +445,6 @@ private struct PlayerArtworkPlaceholder: View {
             }
             .frame(width: side, height: side)
     }
-}
-
-private struct PlayerTransportButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(Color.white.opacity(isEnabled ? 1 : 0.38))
-            .brightness(configuration.isPressed ? 0.14 : 0)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
-    }
-}
-
-private struct PlayerVolumeControl: UIViewRepresentable {
-    @Binding var isAdjusting: Bool
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(isAdjusting: $isAdjusting)
-    }
-
-    func makeUIView(context: Context) -> MPVolumeView {
-        let view = MPVolumeView()
-        view.showsRouteButton = false
-        view.tintColor = .white
-        let clearThumb = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24))
-            .image { _ in }
-        view.setVolumeThumbImage(clearThumb, for: .normal)
-        view.setVolumeThumbImage(clearThumb, for: .highlighted)
-        if let slider = view.subviews.compactMap({ $0 as? UISlider }).first {
-            slider.addTarget(context.coordinator, action: #selector(Coordinator.begin), for: .touchDown)
-            slider.addTarget(context.coordinator, action: #selector(Coordinator.end),
-                             for: [.touchUpInside, .touchUpOutside, .touchCancel])
-        }
-        return view
-    }
-
-    func updateUIView(_ view: MPVolumeView, context: Context) {}
-
-    @MainActor
-    final class Coordinator: NSObject {
-        private let isAdjusting: Binding<Bool>
-
-        init(isAdjusting: Binding<Bool>) {
-            self.isAdjusting = isAdjusting
-        }
-
-        @objc func begin() { isAdjusting.wrappedValue = true }
-        @objc func end() { isAdjusting.wrappedValue = false }
-    }
-}
-
-private struct PlayerRoutePicker: UIViewRepresentable {
-    func makeUIView(context: Context) -> AVRoutePickerView {
-        let view = AVRoutePickerView()
-        view.tintColor = .white
-        view.activeTintColor = .systemIndigo
-        return view
-    }
-
-    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
 }
 
 private struct VialRootPage: View {
@@ -786,9 +521,6 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     private var opened = false
     private var closing = false
     private var isDragging = false
-    #if DEBUG
-    private var artworkBackground: UIView?
-    #endif
     private var lastLayoutSize: CGSize = .zero
     private var lastSafeAreaInsets: UIEdgeInsets = .zero
 
@@ -812,14 +544,6 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         view.addSubview(panel)
 
         artwork.clipsToBounds = true
-        #if DEBUG
-        if let background = MediaCoreUIProbe.makeArtworkBackground() {
-            background.isUserInteractionEnabled = false
-            background.accessibilityElementsHidden = true
-            panel.addSubview(background)
-            artworkBackground = background
-        }
-        #endif
         symbol.tintColor = .secondaryLabel
         symbol.contentMode = .scaleAspectFit
         artwork.addSubview(symbol)
@@ -848,13 +572,6 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         lastSafeAreaInsets = view.safeAreaInsets
     }
 
-    #if DEBUG
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        guard let artworkBackground, !artworkBackground.bounds.isEmpty else { return }
-        MediaCoreUIProbe.submitFixedArtwork(to: artworkBackground)
-    }
-    #endif
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
@@ -879,15 +596,9 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     }
 
     private var playerContent: VialPlayerView {
-        #if DEBUG
-        let showsPanelGradient = artworkBackground == nil
-        #else
-        let showsPanelGradient = true
-        #endif
-        return VialPlayerView(
+        VialPlayerView(
             dismiss: { [weak self] in self?.closePlayer() },
             artworkHeight: expandedArtworkSide + 48,
-            showsPanelGradient: showsPanelGradient,
             updateArtwork: { [weak self] artwork in self?.setArtwork(artwork) }
         )
     }
@@ -911,9 +622,6 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         panel.transform = .identity
         panel.frame = expanded ? view.bounds : sourceFrame
         panel.layer.cornerRadius = expanded ? 0 : sourceFrame.height / 2
-        #if DEBUG
-        artworkBackground?.frame = panel.bounds
-        #endif
 
         let fullBounds = view.bounds
         content?.view.frame = fullBounds
@@ -987,274 +695,8 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     }
 }
 
-#if DEBUG
-private struct SystemMusicPlaybackPrototype: View {
-    @State private var status = MPMediaLibrary.authorizationStatus()
-    @State private var title = ""
-    @State private var playing = false
-    private var player: MPMusicPlayerController { .systemMusicPlayer }
-
-    var body: some View {
-        Section("系统音乐播放测试") {
-            if status == .authorized {
-                LabeledContent("当前曲目", value: title.isEmpty ? "无" : title)
-                Button(playing ? "暂停" : "播放", systemImage: playing ? "pause.fill" : "play.fill") {
-                    if playing { player.pause() } else { player.play() }
-                }
-                .disabled(title.isEmpty)
-                Button("刷新状态", systemImage: "arrow.clockwise", action: refresh)
-            } else if status == .notDetermined {
-                Button("授权访问媒体资料库") {
-                    MPMediaLibrary.requestAuthorization { result in
-                        Task { @MainActor in
-                            status = result
-                            refresh()
-                        }
-                    }
-                }
-            } else {
-                Text("可在系统设置中更改媒体资料库权限。")
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .MPMusicPlayerControllerPlaybackStateDidChange)) { _ in refresh() }
-        .onReceive(NotificationCenter.default.publisher(for: .MPMusicPlayerControllerNowPlayingItemDidChange)) { _ in refresh() }
-        .task(id: status == .authorized) {
-            guard status == .authorized else { return }
-            player.beginGeneratingPlaybackNotifications()
-            defer { player.endGeneratingPlaybackNotifications() }
-            refresh()
-            try? await Task.sleep(for: .seconds(86_400))
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            status = MPMediaLibrary.authorizationStatus()
-            refresh()
-        }
-    }
-
-    private func refresh() {
-        guard status == .authorized else { return }
-        title = player.nowPlayingItem.map { $0.title ?? "未知曲目" } ?? ""
-        playing = player.playbackState == .playing
-    }
-}
-
-@MainActor
-private enum MediaCoreUIProbe {
-    private static var handle: UnsafeMutableRawPointer?
-    private static var mediaControlsHandle: UnsafeMutableRawPointer?
-    private static var musicApplicationHandle: UnsafeMutableRawPointer?
-
-    static func inspectControls() -> String {
-        _ = run()
-        if mediaControlsHandle == nil {
-            let path = "/System/Library/PrivateFrameworks/MediaControls.framework/MediaControls"
-            mediaControlsHandle = dlopen(path, RTLD_NOW | RTLD_LOCAL)
-        }
-        let mediaControlsStatus: String
-        if mediaControlsHandle != nil {
-            mediaControlsStatus = "MediaControls.framework · 加载成功"
-        } else {
-            let error = dlerror().map { String(cString: $0) } ?? "未知错误"
-            mediaControlsStatus = "MediaControls.framework · 加载失败\n\(error)"
-        }
-        let musicApplicationStatus = inspectMusicApplication()
-        let controls = [
-            ("封面背景", "_TtC11MediaCoreUI37NowPlayingCustomArtworkBackgroundView"),
-            ("歌名", "NowPlayingTrackTitleStackView"),
-            ("进度", "_TtC5Music17PlayerTimeControl"),
-            ("进度滑轨", "_TtC11MusicCoreUI10SliderView"),
-            ("播放按钮", "_TtC5Music25NowPlayingTransportButton"),
-            ("音量", "_TtC5Music12VolumeSlider"),
-            ("播放按钮基类", "MPButton"),
-            ("音量控制器", "MPVolumeController"),
-            ("输出路由按钮", "MPRouteButton"),
-            ("收起白条", "_UIGrabber"),
-            ("系统媒体进度", "MRUNowPlayingTimeControlsView"),
-            ("系统媒体播放按钮", "MRUNowPlayingTransportControlsView"),
-            ("系统媒体音量", "MRUNowPlayingVolumeControlsView"),
-            ("封面图像视图", "MusicArtworkComponentImageView"),
-        ]
-        let results = controls.map { label, name in
-            guard let type = NSClassFromString(name) else {
-                return "\(label) · 类不可解析"
-            }
-            guard let imageName = class_getImageName(type) else {
-                return "\(label) · 类可解析"
-            }
-            let image = URL(fileURLWithPath: String(cString: imageName)).lastPathComponent
-            return "\(label) · 类可解析 · \(image)"
-        }
-        return ([mediaControlsStatus, musicApplicationStatus] + results).joined(separator: "\n")
-    }
-
-    private static func inspectMusicApplication() -> String {
-        if musicApplicationHandle != nil {
-            return "MusicApplication.framework · 加载成功"
-        }
-
-        let relativePath = "Music.app/Frameworks/MusicApplication.framework/MusicApplication"
-        let paths = [
-            "/Applications/" + relativePath,
-            "/private/var/staged_system_apps/" + relativePath,
-        ]
-        var failures: [String] = []
-        for path in paths {
-            musicApplicationHandle = dlopen(path, RTLD_NOW | RTLD_LOCAL)
-            if musicApplicationHandle != nil {
-                return "MusicApplication.framework · 加载成功\n" + path
-            }
-            let error = dlerror().map { String(cString: $0) } ?? "未知错误"
-            failures.append(path + "\n" + error)
-        }
-        return (["MusicApplication.framework · 加载失败"] + failures).joined(separator: "\n")
-    }
-
-    static func makeArtworkBackground() -> UIView? {
-        _ = run()
-        let className = "_TtC11MediaCoreUI37NowPlayingCustomArtworkBackgroundView"
-        guard let type = NSClassFromString(className) as? UIView.Type else { return nil }
-        let selector = NSSelectorFromString("new")
-        guard let method = class_getClassMethod(type, selector) else { return nil }
-        typealias NewView = @convention(c) (AnyObject, Selector) -> Unmanaged<AnyObject>?
-        let create = unsafeBitCast(method_getImplementation(method), to: NewView.self)
-        return create(type as AnyObject, selector)?.takeRetainedValue() as? UIView
-    }
-
-    private static let setArtworkSymbol = "$s11MediaCoreUI37NowPlayingCustomArtworkBackgroundViewC03setG006staticG08videoURL17maximumMotionSizeySo7UIImageC_10Foundation0M0VSgSo6CGSizeVtF"
-
-    static func submitFixedArtwork(to background: UIView) {
-        let logger = Logger(subsystem: "com.aholic.vial", category: "MediaCoreUI")
-        guard let handle, let symbol = dlsym(handle, setArtworkSymbol) else {
-            logger.error("setArtwork symbol unavailable")
-            return
-        }
-
-        let image = UIGraphicsImageRenderer(size: CGSize(width: 256, height: 256)).image { context in
-            UIColor.systemPink.setFill()
-            context.fill(CGRect(x: 0, y: 0, width: 256, height: 256))
-            UIColor.systemCyan.setFill()
-            context.fill(CGRect(x: 128, y: 0, width: 128, height: 128))
-            UIColor.systemYellow.setFill()
-            context.fill(CGRect(x: 0, y: 128, width: 128, height: 128))
-        }
-        let videoURL: URL? = nil
-        let size = background.bounds.size
-        logger.info("Calling setArtwork with fixed image, bounds \(size.width)x\(size.height)")
-        let called = withUnsafePointer(to: videoURL) { url in
-            VialSetStaticArtwork(symbol, Unmanaged.passUnretained(background).toOpaque(),
-                                 Unmanaged.passUnretained(image).toOpaque(), url,
-                                 Double(size.width), Double(size.height))
-        }
-        withExtendedLifetime((background, image)) {}
-        logger.info("setArtwork call returned: \(called)")
-    }
-
-    static func run() -> String {
-        let path = "/System/Library/PrivateFrameworks/MediaCoreUI.framework/MediaCoreUI"
-        let runtime = "iOS \(UIDevice.current.systemVersion)"
-        if handle == nil {
-            handle = dlopen(path, RTLD_NOW | RTLD_LOCAL)
-        }
-        guard let handle else {
-            let error = dlerror().map { String(cString: $0) } ?? "未知错误"
-            return "\(runtime)\n加载失败\n\(error)"
-        }
-
-        // Mach-O adds an underscore to the Swift symbols shown in the export dump.
-        let symbols: [(String, String)] = [
-            ("setArtwork(staticArtwork:videoURL:maximumMotionSize:)", setArtworkSymbol),
-            ("NowPlayingController 协议描述符", "$s11MediaCoreUI20NowPlayingControllerMp"),
-            ("makeMiniPlayer(configuration:)", "$s11MediaCoreUI20NowPlayingControllerPAAE14makeMiniPlayer13configurationSo06UIViewF0CAA0de10StandalonehI13ConfigurationV_tF"),
-            ("makeFullWindowPlayer(configuration:)", "$s11MediaCoreUI20NowPlayingControllerPAAE20makeFullWindowPlayer13configurationSo06UIViewF0CAA0de10StandalonehiJ13ConfigurationV_tF"),
-            ("install(in:configuration:)", "$s11MediaCoreUI20NowPlayingControllerPAAE7install2in13configurationAA0dE12InstallationCyxGSo08UITabBarF0C_AA0deJ13ConfigurationVtF"),
-        ]
-        let results = symbols.map { label, symbol in
-            let status = dlsym(handle, symbol) == nil ? "未解析" : "已解析"
-            return "\(label) · \(status)"
-        }
-        return ([runtime, "加载成功"] + results).joined(separator: "\n")
-    }
-}
-
-private struct MusicArtworkBackgroundPreview: UIViewRepresentable {
-    let artworkBackground: UIView
-
-    func makeUIView(context: Context) -> UIView { artworkBackground }
-
-    func updateUIView(_ view: UIView, context: Context) {}
-}
-
-@MainActor
-private enum MusicUIProbe {
-    private static let imagePath = "/System/Library/PrivateFrameworks/MusicUI.framework/MusicUI"
-    private static var handle: UnsafeMutableRawPointer?
-
-    static func run() -> String {
-        let runtime = "iOS \(UIDevice.current.systemVersion)"
-        if handle == nil {
-            handle = dlopen(imagePath, RTLD_NOW | RTLD_LOCAL)
-        }
-        guard handle != nil else {
-            let error = dlerror().map { String(cString: $0) } ?? "未知错误"
-            return "\(runtime)\n加载失败\n\(error)"
-        }
-
-        var count: UInt32 = 0
-        guard let names = objc_copyClassNamesForImage(imagePath, &count) else {
-            return "\(runtime)\n加载成功；未发现可枚举的 Objective-C 类。"
-        }
-        defer { free(UnsafeMutableRawPointer(mutating: names)) }
-
-        let classNames = (0..<Int(count)).map { String(cString: names[$0]) }.sorted()
-        let candidates = classNames.filter { name in
-            let key = name.lowercased()
-            return key.contains("player") || key.contains("nowplaying") || key.contains("playback")
-        }
-        var chains: [String: [AnyClass]] = [:]
-        for name in classNames {
-            guard let type = NSClassFromString(name) ?? name.withCString({ objc_lookUpClass($0) }) else { continue }
-            var chain: [AnyClass] = []
-            var current: AnyClass? = type
-            while let ancestor = current {
-                chain.append(ancestor)
-                current = class_getSuperclass(ancestor)
-            }
-            chains[name] = chain
-        }
-
-        let controllers = classNames.filter { name in
-            chains[name]?.contains { $0 == UIViewController.self } == true
-        }
-        let views = classNames.filter { name in
-            chains[name]?.contains { $0 == UIView.self } == true
-        }
-        let inheritance = candidates.map { name in
-            guard let chain = chains[name] else { return "\(name)：无法解析" }
-            return chain.map { NSStringFromClass($0) }.joined(separator: " → ")
-        }
-        return [
-            runtime,
-            "加载成功；Objective-C 类：\(count)，已解析：\(chains.count)。",
-            reportSection("播放器相关类的继承链", entries: inheritance),
-            reportSection("UIViewController 子类", entries: controllers),
-            reportSection("UIView 子类", entries: views),
-        ].joined(separator: "\n\n")
-    }
-
-    private static func reportSection(_ title: String, entries: [String]) -> String {
-        let body = entries.isEmpty ? "无" : entries.joined(separator: "\n")
-        return "\(title)（\(entries.count)）\n\(body)"
-    }
-}
-#endif
-
 private struct VialDebugSettingsView: View {
-    #if DEBUG
-    @State private var musicUIProbeResult: String?
-    @State private var mediaCoreUIProbeResult: String?
-    @State private var musicControlProbeResult: String?
-    @State private var musicArtworkBackground: UIView?
-    #endif
+    @State private var libraryAuthorization = MPMediaLibrary.authorizationStatus()
     private var miniArtwork = MiniPlayerArtworkSettings()
     private var grabberSettings = PlayerGrabberSettings()
     @ObservedObject private var layout = VialHeaderSettings.shared
@@ -1272,48 +714,15 @@ private struct VialDebugSettingsView: View {
                 }
             }
 
-            #if DEBUG
-            SystemMusicPlaybackPrototype()
-            Section("MusicUI.framework") {
-                Button("测试框架加载", systemImage: "checkmark.circle") {
-                    musicUIProbeResult = MusicUIProbe.run()
-                }
-                if let musicUIProbeResult {
-                    Text(verbatim: musicUIProbeResult)
-                        .font(.footnote.monospaced())
-                        .textSelection(.enabled)
+            if libraryAuthorization == .notDetermined {
+                Section {
+                    Button("授权访问媒体资料库") {
+                        MPMediaLibrary.requestAuthorization { status in
+                            Task { @MainActor in libraryAuthorization = status }
+                        }
+                    }
                 }
             }
-            Section("MediaCoreUI.framework") {
-                Button("检查播放器入口", systemImage: "checkmark.circle") {
-                    mediaCoreUIProbeResult = MediaCoreUIProbe.run()
-                }
-                if let mediaCoreUIProbeResult {
-                    Text(verbatim: mediaCoreUIProbeResult)
-                        .font(.footnote.monospaced())
-                        .textSelection(.enabled)
-                }
-                Button("检查 Apple Music 专用控件") {
-                    let classes = MediaCoreUIProbe.inspectControls()
-                    let background = MediaCoreUIProbe.makeArtworkBackground()
-                    let construction = background == nil ? "封面背景构造失败" : "封面背景构造成功"
-                    musicArtworkBackground = background
-                    musicControlProbeResult = classes + "\n" + construction
-                }
-                if let musicControlProbeResult {
-                    Text(verbatim: musicControlProbeResult)
-                        .font(.footnote.monospaced())
-                        .textSelection(.enabled)
-                }
-                if let musicArtworkBackground {
-                    MusicArtworkBackgroundPreview(artworkBackground: musicArtworkBackground)
-                        .id(ObjectIdentifier(musicArtworkBackground))
-                        .frame(height: 120)
-                        .clipped()
-                        .accessibilityLabel("专用封面背景预览")
-                }
-            }
-            #endif
 
             Section {
                 DisclosureGroup("迷你播放器封面") {
@@ -1353,6 +762,9 @@ private struct VialDebugSettingsView: View {
                     }
                 }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            libraryAuthorization = MPMediaLibrary.authorizationStatus()
         }
     }
 
