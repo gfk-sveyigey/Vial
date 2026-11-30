@@ -607,10 +607,10 @@ private struct AppleMusicPlayerLayout {
     var artworkSide: CGFloat {
         let controls = isCompact ? 320 : 368
         let verticalGaps = sectionSpacing * 2 + controlSpacing * 3
-        return max(1, min(
-            size.width - horizontalPadding * 2,
-            availableHeight - controls - verticalGaps
-        ))
+        let availableWidth = max(0, size.width - horizontalPadding * 2)
+        let remainingHeight = availableHeight - controls - verticalGaps
+        let candidate = min(availableWidth, remainingHeight)
+        return max(1, candidate)
     }
 }
 
