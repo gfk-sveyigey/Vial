@@ -600,12 +600,12 @@ private struct AppleMusicPlayerLayout {
         min(440, max(0, size.width - horizontalPadding * 2))
     }
 
-    var sectionSpacing: CGFloat { isCompact ? 12 : 24 }
-    var controlSpacing: CGFloat { isCompact ? 8 : 16 }
-    var bottomPadding: CGFloat { isCompact ? 4 : 12 }
+    var sectionSpacing: CGFloat { isCompact ? 12.0 : 24.0 }
+    var controlSpacing: CGFloat { isCompact ? 8.0 : 16.0 }
+    var bottomPadding: CGFloat { isCompact ? 4.0 : 12.0 }
 
     var artworkSide: CGFloat {
-        let controls = isCompact ? 320 : 368
+        let controls: CGFloat = isCompact ? 320 : 368
         let verticalGaps = sectionSpacing * 2 + controlSpacing * 3
         let availableWidth = max(0, size.width - horizontalPadding * 2)
         let remainingHeight = availableHeight - controls - verticalGaps
