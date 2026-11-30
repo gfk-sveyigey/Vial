@@ -7,6 +7,7 @@ import Combine
 #if DEBUG
 import Darwin
 import ObjectiveC
+import OSLog
 #endif
 
 @main
@@ -324,6 +325,7 @@ private struct PlayerGrabberSettings: DynamicProperty {
 private struct VialPlayerView: View {
     let dismiss: () -> Void
     let artworkHeight: CGFloat
+    let showsPanelGradient: Bool
     @State private var item: MPMediaItem?
     @State private var elapsed = 0.0
     @State private var playing = false
@@ -344,9 +346,11 @@ private struct VialPlayerView: View {
     }
     private var grabberSettings = PlayerGrabberSettings()
 
-    init(dismiss: @escaping () -> Void, artworkHeight: CGFloat, updateArtwork: @escaping (MPMediaItemArtwork?) -> Void) {
+    init(dismiss: @escaping () -> Void, artworkHeight: CGFloat, showsPanelGradient: Bool,
+         updateArtwork: @escaping (MPMediaItemArtwork?) -> Void) {
         self.dismiss = dismiss
         self.artworkHeight = artworkHeight
+        self.showsPanelGradient = showsPanelGradient
         self.updateArtwork = updateArtwork
     }
 
@@ -398,19 +402,21 @@ private struct VialPlayerView: View {
             .frame(maxWidth: .infinity)
             .frame(maxHeight: .infinity, alignment: .top)
             .background {
-                LinearGradient(
-                    stops: (0...24).map { index in
-                        let position = Double(index) / 24
-                        let gray = (107 - 43 * position * position) / 255
-                        return Gradient.Stop(
-                            color: Color(red: gray, green: gray, blue: gray),
-                            location: CGFloat(position)
-                        )
-                    },
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .ignoresSafeArea()
+                if showsPanelGradient {
+                    LinearGradient(
+                        stops: (0...24).map { index in
+                            let position = Double(index) / 24
+                            let gray = (107 - 43 * position * position) / 255
+                            return Gradient.Stop(
+                                color: Color(red: gray, green: gray, blue: gray),
+                                location: CGFloat(position)
+                            )
+                        },
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .ignoresSafeArea()
+                }
             }
             .overlay(alignment: .top) { grabber }
         }
@@ -780,6 +786,9 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     private var opened = false
     private var closing = false
     private var isDragging = false
+    #if DEBUG
+    private var artworkBackground: UIView?
+    #endif
     private var lastLayoutSize: CGSize = .zero
     private var lastSafeAreaInsets: UIEdgeInsets = .zero
 
@@ -805,11 +814,10 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         artwork.clipsToBounds = true
         #if DEBUG
         if let background = MediaCoreUIProbe.makeArtworkBackground() {
-            background.frame = artwork.bounds
-            background.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             background.isUserInteractionEnabled = false
             background.accessibilityElementsHidden = true
-            artwork.addSubview(background)
+            panel.addSubview(background)
+            artworkBackground = background
         }
         #endif
         symbol.tintColor = .secondaryLabel
@@ -840,6 +848,14 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         lastSafeAreaInsets = view.safeAreaInsets
     }
 
+    #if DEBUG
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard let artworkBackground, !artworkBackground.bounds.isEmpty else { return }
+        MediaCoreUIProbe.submitFixedArtwork(to: artworkBackground)
+    }
+    #endif
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         guard opened, animator == nil, !closing, !isDragging,
@@ -863,9 +879,15 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     }
 
     private var playerContent: VialPlayerView {
-        VialPlayerView(
+        #if DEBUG
+        let showsPanelGradient = artworkBackground == nil
+        #else
+        let showsPanelGradient = true
+        #endif
+        return VialPlayerView(
             dismiss: { [weak self] in self?.closePlayer() },
             artworkHeight: expandedArtworkSide + 48,
+            showsPanelGradient: showsPanelGradient,
             updateArtwork: { [weak self] artwork in self?.setArtwork(artwork) }
         )
     }
@@ -889,6 +911,9 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         panel.transform = .identity
         panel.frame = expanded ? view.bounds : sourceFrame
         panel.layer.cornerRadius = expanded ? 0 : sourceFrame.height / 2
+        #if DEBUG
+        artworkBackground?.frame = panel.bounds
+        #endif
 
         let fullBounds = view.bounds
         content?.view.frame = fullBounds
@@ -1095,6 +1120,35 @@ private enum MediaCoreUIProbe {
         return create(type as AnyObject, selector)?.takeRetainedValue() as? UIView
     }
 
+    private static let setArtworkSymbol = "$s11MediaCoreUI37NowPlayingCustomArtworkBackgroundViewC03setG006staticG08videoURL17maximumMotionSizeySo7UIImageC_10Foundation0M0VSgSo6CGSizeVtF"
+
+    static func submitFixedArtwork(to background: UIView) {
+        let logger = Logger(subsystem: "com.aholic.vial", category: "MediaCoreUI")
+        guard let handle, let symbol = dlsym(handle, setArtworkSymbol) else {
+            logger.error("setArtwork symbol unavailable")
+            return
+        }
+
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 256, height: 256)).image { context in
+            UIColor.systemPink.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 256, height: 256))
+            UIColor.systemCyan.setFill()
+            context.fill(CGRect(x: 128, y: 0, width: 128, height: 128))
+            UIColor.systemYellow.setFill()
+            context.fill(CGRect(x: 0, y: 128, width: 128, height: 128))
+        }
+        let videoURL: URL? = nil
+        let size = background.bounds.size
+        logger.info("Calling setArtwork with fixed image, bounds \(size.width)x\(size.height)")
+        let called = withUnsafePointer(to: videoURL) { url in
+            VialSetStaticArtwork(symbol, Unmanaged.passUnretained(background).toOpaque(),
+                                 Unmanaged.passUnretained(image).toOpaque(), url,
+                                 Double(size.width), Double(size.height))
+        }
+        withExtendedLifetime((background, image)) {}
+        logger.info("setArtwork call returned: \(called)")
+    }
+
     static func run() -> String {
         let path = "/System/Library/PrivateFrameworks/MediaCoreUI.framework/MediaCoreUI"
         let runtime = "iOS \(UIDevice.current.systemVersion)"
@@ -1108,6 +1162,7 @@ private enum MediaCoreUIProbe {
 
         // Mach-O adds an underscore to the Swift symbols shown in the export dump.
         let symbols: [(String, String)] = [
+            ("setArtwork(staticArtwork:videoURL:maximumMotionSize:)", setArtworkSymbol),
             ("NowPlayingController 协议描述符", "$s11MediaCoreUI20NowPlayingControllerMp"),
             ("makeMiniPlayer(configuration:)", "$s11MediaCoreUI20NowPlayingControllerPAAE14makeMiniPlayer13configurationSo06UIViewF0CAA0de10StandalonehI13ConfigurationV_tF"),
             ("makeFullWindowPlayer(configuration:)", "$s11MediaCoreUI20NowPlayingControllerPAAE20makeFullWindowPlayer13configurationSo06UIViewF0CAA0de10StandalonehiJ13ConfigurationV_tF"),

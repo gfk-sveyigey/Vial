@@ -10,6 +10,7 @@
 		A10000000000000000000016 /* Settings.bundle in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000017 /* Settings.bundle */; };
 		A10000000000000000000018 /* VialHeaderScrollView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000019 /* VialHeaderScrollView.swift */; };
 		A10000000000000000000020 /* VialHeaderSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000021 /* VialHeaderSettings.swift */; };
+		A10000000000000000000022 /* VialArtworkBridge.c in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000023 /* VialArtworkBridge.c */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -19,6 +20,8 @@
 		A10000000000000000000017 /* Settings.bundle */ = {isa = PBXFileReference; lastKnownFileType = wrapper.plug-in; path = Settings.bundle; sourceTree = "<group>"; };
 		A10000000000000000000019 /* VialHeaderScrollView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/VialHeaderScrollView.swift; sourceTree = "<group>"; };
 		A10000000000000000000021 /* VialHeaderSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/VialHeaderSettings.swift; sourceTree = "<group>"; };
+		A10000000000000000000023 /* VialArtworkBridge.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = App/VialArtworkBridge.c; sourceTree = "<group>"; };
+		A10000000000000000000024 /* VialArtworkBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = App/VialArtworkBridge.h; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -42,6 +45,8 @@
 				A10000000000000000000002 /* VialApp.swift */,
 				A10000000000000000000019 /* VialHeaderScrollView.swift */,
 				A10000000000000000000021 /* VialHeaderSettings.swift */,
+				A10000000000000000000023 /* VialArtworkBridge.c */,
+				A10000000000000000000024 /* VialArtworkBridge.h */,
 			);
 			path = Vial;
 			sourceTree = "<group>";
@@ -104,6 +109,7 @@
 				A10000000000000000000001 /* VialApp.swift in Sources */,
 				A10000000000000000000018 /* VialHeaderScrollView.swift in Sources */,
 				A10000000000000000000020 /* VialHeaderSettings.swift in Sources */,
+				A10000000000000000000022 /* VialArtworkBridge.c in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -116,6 +122,8 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
+				SWIFT_OBJC_BRIDGING_HEADER = Vial/App/VialArtworkBridge.h;
+				GCC_PREPROCESSOR_DEFINITIONS = ("$(inherited)", "DEBUG=1");
 				CODE_SIGNING_ALLOWED = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Info.plist;
