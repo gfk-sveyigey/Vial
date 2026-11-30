@@ -319,12 +319,14 @@ private struct PlayerGrabberSettings: DynamicProperty {
 private struct VialPlayerView: View {
     let dismiss: () -> Void
     let artworkHeight: CGFloat
-    let updateArtwork: (MPMediaItemArtwork?) -> Void
+    let updateArtwork: (UIImage?) -> Void
     @State private var item: MPMediaItem?
+    @State private var artworkImage: UIImage?
+    @Environment(\.displayScale) private var displayScale
     private let clock = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
     private var grabberSettings = PlayerGrabberSettings()
 
-    init(dismiss: @escaping () -> Void, artworkHeight: CGFloat, updateArtwork: @escaping (MPMediaItemArtwork?) -> Void) {
+    init(dismiss: @escaping () -> Void, artworkHeight: CGFloat, updateArtwork: @escaping (UIImage?) -> Void) {
         self.dismiss = dismiss
         self.artworkHeight = artworkHeight
         self.updateArtwork = updateArtwork
@@ -364,7 +366,27 @@ private struct VialPlayerView: View {
                     startPoint: .top,
                     endPoint: .bottom
                 )
+                .overlay {
+                    if let artworkImage {
+                        GeometryReader { background in
+                            Image(uiImage: artworkImage)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: background.size.width, height: background.size.height)
+                                .clipped()
+                                .scaleEffect(1.2)
+                                .blur(radius: 55, opaque: true)
+                                .overlay {
+                                    LinearGradient(colors: [.black.opacity(0.2), .black.opacity(0.65)],
+                                                   startPoint: .top, endPoint: .bottom)
+                                }
+                                .clipped()
+                        }
+                    }
+                }
                 .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
             .overlay(alignment: .top) { grabber }
         }
@@ -380,7 +402,10 @@ private struct VialPlayerView: View {
             : nil
         if item?.persistentID != currentItem?.persistentID {
             item = currentItem
-            updateArtwork(currentItem?.artwork)
+            let side = max(1, artworkHeight - 48) * displayScale
+            let image = currentItem?.artwork?.image(at: CGSize(width: side, height: side))
+            artworkImage = image
+            updateArtwork(image)
         }
     }
 
@@ -603,9 +628,7 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         )
     }
 
-    private func setArtwork(_ mediaArtwork: MPMediaItemArtwork?) {
-        let side = expandedArtworkSide * view.traitCollection.displayScale
-        let image = mediaArtwork?.image(at: CGSize(width: side, height: side))
+    private func setArtwork(_ image: UIImage?) {
         symbol.image = image ?? UIImage(systemName: "music.note")
         symbol.contentMode = image == nil ? .scaleAspectFit : .scaleAspectFill
         layoutArtworkImage(side: artwork.bounds.width)
