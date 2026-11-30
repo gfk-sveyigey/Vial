@@ -1,9 +1,8 @@
 import SwiftUI
 import UIKit
-import Observation
-import MediaPlayer
 #if DEBUG
 import Darwin
+import MediaPlayer
 import ObjectiveC
 #endif
 
@@ -11,520 +10,20 @@ import ObjectiveC
 struct VialApp: App {
     var body: some Scene {
         WindowGroup {
-            VialNavigationView()
+            VialRootPage()
                 .tint(Color.accentColor)
         }
     }
 }
 
-private enum VialTab: String, CaseIterable, Hashable, Identifiable {
-    case home
-    case discover
-    case radio
-    case library
-    case search
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .home: "主页"
-        case .discover: "新发现"
-        case .radio: "广播"
-        case .library: "资料库"
-        case .search: "搜索"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .home: "house"
-        case .discover: "square.grid.2x2"
-        case .radio: "dot.radiowaves.left.and.right"
-        case .library: "music.note.square.stack"
-        case .search: "magnifyingglass"
-        }
-    }
-
-    var visibilityKey: String? {
-        switch self {
-        case .home: "navigation_visible_home"
-        case .discover: "navigation_visible_discover"
-        case .radio: "navigation_visible_radio"
-        case .library: "navigation_visible_library"
-        case .search: nil
-        }
-    }
-}
-
-@MainActor
-@Observable
-private final class VialNavigationPreferences {
-    private(set) var tabBarCanMinimize: Bool
-    private(set) var visibleTabs: [VialTab]
-    private(set) var searchIsIndependent: Bool
-
-    @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private var defaultsObserver: UserDefaultsKeyObserver?
-
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        Self.migrateLegacyKeys(defaults: defaults)
-        tabBarCanMinimize = Self.bool("navigation_tabBarCanMinimize", fallback: true, defaults: defaults)
-        visibleTabs = Self.readVisibleTabs(defaults: defaults)
-        searchIsIndependent = Self.bool("navigation_searchIsIndependent", fallback: false, defaults: defaults)
-        defaultsObserver = nil
-        defaultsObserver = UserDefaultsKeyObserver(defaults: defaults, keys: Self.observedKeys) { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.refreshIfNeeded()
-            }
-        }
-    }
-
-    // Settings.app changes these defaults out of process; reconcile on activation without publishing unchanged values.
-    func refreshIfNeeded() {
-        let newTabBarCanMinimize = Self.bool("navigation_tabBarCanMinimize", fallback: true, defaults: defaults)
-        let newVisibleTabs = Self.readVisibleTabs(defaults: defaults)
-        let newSearchIsIndependent = Self.bool("navigation_searchIsIndependent", fallback: false, defaults: defaults)
-
-        if tabBarCanMinimize != newTabBarCanMinimize {
-            tabBarCanMinimize = newTabBarCanMinimize
-        }
-        if visibleTabs != newVisibleTabs {
-            visibleTabs = newVisibleTabs
-        }
-        if searchIsIndependent != newSearchIsIndependent {
-            searchIsIndependent = newSearchIsIndependent
-        }
-    }
-
-    private static let observedKeys = [
-        "navigation_tabBarCanMinimize",
-        "navigation_visible_home",
-        "navigation_visible_discover",
-        "navigation_visible_radio",
-        "navigation_visible_library",
-        "navigation_searchIsIndependent"
-    ]
-
-    private static let legacyKeyMappings = [
-        "navigation.tabBarCanMinimize": "navigation_tabBarCanMinimize",
-        "navigation.visible.home": "navigation_visible_home",
-        "navigation.visible.discover": "navigation_visible_discover",
-        "navigation.visible.radio": "navigation_visible_radio",
-        "navigation.visible.library": "navigation_visible_library",
-        "navigation.searchIsIndependent": "navigation_searchIsIndependent"
-    ]
-
-    private static func migrateLegacyKeys(defaults: UserDefaults) {
-        let domainName = Bundle.main.bundleIdentifier ?? "com.aholic.vial"
-        let storedValues = defaults.persistentDomain(forName: domainName) ?? [:]
-        for (oldKey, newKey) in legacyKeyMappings {
-            if let value = storedValues[oldKey], storedValues[newKey] == nil {
-                defaults.set(value, forKey: newKey)
-            }
-            defaults.removeObject(forKey: oldKey)
-        }
-    }
-
-    private static func readVisibleTabs(defaults: UserDefaults) -> [VialTab] {
-        VialTab.allCases.filter { tab in
-            guard let key = tab.visibilityKey else { return true }
-            return bool(key, fallback: true, defaults: defaults)
-        }
-    }
-
-    private static func bool(_ key: String, fallback: Bool, defaults: UserDefaults) -> Bool {
-        defaults.object(forKey: key) as? Bool ?? fallback
-    }
-}
-
-private final class UserDefaultsKeyObserver: NSObject, @unchecked Sendable {
-    private let defaults: UserDefaults
-    private let keys: [String]
-    private let onChange: @Sendable () -> Void
-
-    init(defaults: UserDefaults, keys: [String], onChange: @escaping @Sendable () -> Void) {
-        self.defaults = defaults
-        self.keys = keys
-        self.onChange = onChange
-        super.init()
-        keys.forEach { defaults.addObserver(self, forKeyPath: $0, options: [.new], context: nil) }
-    }
-
-    deinit {
-        keys.forEach { defaults.removeObserver(self, forKeyPath: $0) }
-    }
-
-    override func observeValue(
-        forKeyPath keyPath: String?,
-        of object: Any?,
-        change: [NSKeyValueChangeKey: Any]?,
-        context: UnsafeMutableRawPointer?
-    ) {
-        guard let keyPath, keys.contains(keyPath) else {
-            super.observeValue(forKeyPath: keyPath, of: object, change: change, context: context)
-            return
-        }
-        onChange()
-    }
-}
-
-struct VialNavigationView: View {
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var preferences: VialNavigationPreferences
-    @State private var selection: VialTab
-
-    init() {
-        let preferences = VialNavigationPreferences()
-        _preferences = State(initialValue: preferences)
-        _selection = State(initialValue: preferences.visibleTabs.first ?? .search)
-    }
-
-    var body: some View {
-        VialNavigationShell(preferences: preferences, selection: $selection)
-            .onChange(of: scenePhase) { _, phase in
-                guard phase == .active else { return }
-                preferences.refreshIfNeeded()
-            }
-    }
-}
-
-private struct VialNavigationShell: View {
-    let preferences: VialNavigationPreferences
-    @Binding var selection: VialTab
-
-    var body: some View {
-        VialTabsView(preferences: preferences, selection: $selection)
-            .tabBarMinimizeBehavior(preferences.tabBarCanMinimize ? .onScrollDown : .never)
-    }
-}
-
-private struct VialTabsView: View {
-    let preferences: VialNavigationPreferences
-    @Binding var selection: VialTab
-    @State private var showsPlayer = false
-    @Namespace private var playerTransition
-    private var miniArtwork = MiniPlayerArtworkSettings()
-
-    var body: some View {
-        TabView(selection: $selection) {
-            ForEach(preferences.visibleTabs.filter { $0 != .search }) { tab in
-                Tab(tab.title, systemImage: tab.symbol, value: tab) {
-                    NavigationStack { VialRootPage(tab: tab) }
-                }
-            }
-            if preferences.searchIsIndependent {
-                Tab("搜索", systemImage: "magnifyingglass", value: VialTab.search, role: .search) {
-                    NavigationStack { VialRootPage(tab: .search) }
-                }
-            } else {
-                Tab("搜索", systemImage: "magnifyingglass", value: VialTab.search) {
-                    NavigationStack { VialRootPage(tab: .search) }
-                }
-            }
-        }
-        .tabViewBottomAccessory {
-            HStack(spacing: 8) {
-                Button {
-                    showsPlayer = true
-                } label: {
-                    HStack(alignment: .center, spacing: 0) {
-                        PlayerArtworkPlaceholder(side: CGFloat(miniArtwork.side))
-                        .accessibilityHidden(true)
-                        .padding(.leading, CGFloat(miniArtwork.leading))
-                        .padding(.trailing, CGFloat(miniArtwork.trailing))
-                        Text("未在播放")
-                            .font(.system(size: 14, weight: .medium))
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .accessibilityHint("打开全屏播放器")
-
-                Button("播放", systemImage: "play.fill") {}
-                    .frame(minWidth: 44, minHeight: 44)
-                    .disabled(true)
-                Button("下一首", systemImage: "forward.fill") {}
-                    .frame(minWidth: 44, minHeight: 44)
-                    .disabled(true)
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.plain)
-            .padding(.trailing, 12)
-            .matchedTransitionSource(id: "miniPlayer", in: playerTransition)
-        }
-        .fullScreenCover(isPresented: $showsPlayer) {
-            VialPlayerView()
-                .navigationTransition(.zoom(sourceID: "miniPlayer", in: playerTransition))
-        }
-        .onChange(of: preferences.visibleTabs) { _, tabs in
-            if !tabs.contains(selection) { selection = tabs.first ?? .search }
-        }
-    }
-}
-
-private struct MiniPlayerArtworkSettings: DynamicProperty {
-    private static let defaultLeading = 12
-    private static let defaultTrailing = 8
-    private static let defaultSide = 32
-
-    @AppStorage("debug.miniPlayerArtwork.leading") var leading = MiniPlayerArtworkSettings.defaultLeading
-    @AppStorage("debug.miniPlayerArtwork.trailing") var trailing = MiniPlayerArtworkSettings.defaultTrailing
-    @AppStorage("debug.miniPlayerArtwork.side") var side = MiniPlayerArtworkSettings.defaultSide
-
-    func reset() {
-        leading = Self.defaultLeading
-        trailing = Self.defaultTrailing
-        side = Self.defaultSide
-    }
-}
-
-private struct PlayerGrabberSettings: DynamicProperty {
-    private static let defaultTopGap = 7
-    private static let defaultLength = 60
-    private static let defaultThickness = 4
-    private static let defaultColor = "#FFFFFF"
-
-    @AppStorage("debug.playerGrabber.topGap") var topGap = PlayerGrabberSettings.defaultTopGap
-    @AppStorage("debug.playerGrabber.length") var length = PlayerGrabberSettings.defaultLength
-    @AppStorage("debug.playerGrabber.thickness") var thickness = PlayerGrabberSettings.defaultThickness
-    @AppStorage("debug.playerGrabber.color") var color = PlayerGrabberSettings.defaultColor
-    @AppStorage("debug.playerGrabber.opacity") var opacity = 85
-
-    func reset() {
-        topGap = Self.defaultTopGap
-        length = Self.defaultLength
-        thickness = Self.defaultThickness
-        color = Self.defaultColor
-        opacity = 85
-    }
-}
-
-private struct VialPlayerView: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var isAdjustingVolume = false
-    @GestureState private var isPressingProgress = false
-    private var grabberSettings = PlayerGrabberSettings()
-
-    var body: some View {
-        GeometryReader { viewport in
-            let isCompact = viewport.size.height < 560
-            let spacing: CGFloat = isCompact ? 12 : 24
-            VStack(spacing: 24) {
-                GeometryReader { artwork in
-                    let side = max(0, min(artwork.size.width, artwork.size.height))
-                    PlayerArtworkPlaceholder(side: side)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("歌曲封面")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-
-                VStack(spacing: spacing) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("未在播放")
-                            .font(.title2.bold())
-                        progressControls
-                    }
-                    transportControls
-                    volumeControls
-                        .modifier(PlayerControlPressEffect(isPressed: isAdjustingVolume))
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 440)
-                .padding(.horizontal, 24)
-                .padding(.bottom, spacing)
-            }
-            .frame(maxWidth: .infinity)
-            .frame(maxHeight: .infinity)
-            .background {
-                LinearGradient(
-                    stops: (0...24).map { index in
-                        let position = Double(index) / 24
-                        let gray = (107 - 43 * position * position) / 255
-                        return Gradient.Stop(
-                            color: Color(red: gray, green: gray, blue: gray),
-                            location: CGFloat(position)
-                        )
-                    },
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .ignoresSafeArea()
-            }
-            .overlay(alignment: .top) { grabber }
-        }
-            .preferredColorScheme(.dark)
-            .accessibilityAddTraits(.isModal)
-    }
-
-    private var progressControls: some View {
-        VStack(spacing: 4) {
-            Capsule()
-                .fill(.white.opacity(0.25))
-                .frame(height: 5)
-                .frame(maxWidth: .infinity, minHeight: 32)
-                .accessibilityLabel("播放进度不可用")
-            HStack {
-                Text("—:—").accessibilityLabel("已播放时长不可用")
-                Spacer()
-                Text("—:—").accessibilityLabel("剩余时长不可用")
-            }
-            .font(.caption.monospacedDigit())
-        }
-        .foregroundStyle(.secondary)
-        .modifier(PlayerControlPressEffect(isPressed: isPressingProgress))
-        .contentShape(Rectangle())
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0)
-                .updating($isPressingProgress) { _, pressed, _ in
-                    pressed = true
-                }
-        )
-    }
-
-    private var transportControls: some View {
-        HStack(spacing: 24) {
-            Button("上一首", systemImage: "backward.fill") {}
-                .font(.system(size: 28))
-            Button("播放", systemImage: "play.fill") {}
-                .font(.system(size: 44))
-            Button("下一首", systemImage: "forward.fill") {}
-                .font(.system(size: 28))
-        }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.plain)
-        .disabled(true)
-    }
-
-    private var volumeControls: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Image(systemName: "speaker.fill")
-                .accessibilityHidden(true)
-            PlayerSystemVolumeSlider(isPressed: $isAdjustingVolume)
-                .frame(maxWidth: .infinity)
-                .frame(height: 32)
-            Image(systemName: "speaker.wave.3.fill")
-                .accessibilityHidden(true)
-        }
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-    }
-
-    private var grabber: some View {
-        Button {
-            dismiss()
-        } label: {
-            Capsule()
-                .fill(VialHeaderTint.color(grabberSettings.color).opacity(Double(grabberSettings.opacity) / 100))
-                .frame(width: CGFloat(grabberSettings.length), height: CGFloat(grabberSettings.thickness))
-                .frame(minWidth: 96, minHeight: 44, alignment: .top)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("收起播放器")
-        .padding(.top, CGFloat(grabberSettings.topGap))
-    }
-}
-
-private struct PlayerControlPressEffect: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let isPressed: Bool
-
-    func body(content: Content) -> some View {
-        content
-            .scaleEffect(isPressed && !reduceMotion ? 1.05 : 1)
-            .brightness(isPressed ? 0.16 : 0)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: isPressed)
-    }
-}
-
-private struct PlayerArtworkPlaceholder: View {
-    let side: CGFloat
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: side * 7 / 32)
-            .fill(Color(uiColor: .systemGray4))
-            .overlay {
-                Image(systemName: "music.note")
-                    .font(.system(size: max(1, side * 15 / 32), weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
-            .frame(width: side, height: side)
-    }
-}
-
-private struct PlayerSystemVolumeSlider: UIViewRepresentable {
-    @Binding var isPressed: Bool
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(isPressed: $isPressed)
-    }
-
-    func makeUIView(context: Context) -> MPVolumeView {
-        let view = MPVolumeView(frame: .zero)
-        view.showsRouteButton = false
-        view.tintColor = .white
-        let transparentThumb = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24))
-            .image { _ in }
-        view.setVolumeThumbImage(transparentThumb, for: .normal)
-        view.setVolumeThumbImage(transparentThumb, for: .highlighted)
-
-        if let slider = view.subviews.compactMap({ $0 as? UISlider }).first {
-            slider.minimumTrackTintColor = UIColor(white: 0.78, alpha: 1)
-            slider.maximumTrackTintColor = UIColor(white: 1, alpha: 0.25)
-            let touch = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.adjustVolume(_:)))
-            touch.minimumPressDuration = 0
-            slider.addGestureRecognizer(touch)
-        }
-        return view
-    }
-
-    func updateUIView(_ view: MPVolumeView, context: Context) {}
-
-    final class Coordinator: NSObject {
-        @Binding var isPressed: Bool
-
-        init(isPressed: Binding<Bool>) {
-            _isPressed = isPressed
-        }
-
-        @objc func adjustVolume(_ gesture: UILongPressGestureRecognizer) {
-            guard let slider = gesture.view as? UISlider else { return }
-            switch gesture.state {
-            case .began, .changed:
-                isPressed = true
-                let track = slider.trackRect(forBounds: slider.bounds)
-                guard track.width > 0 else { return }
-                let fraction = min(1, max(0, (gesture.location(in: slider).x - track.minX) / track.width))
-                let position = slider.effectiveUserInterfaceLayoutDirection == .rightToLeft ? 1 - fraction : fraction
-                slider.value = slider.minimumValue + Float(position) * (slider.maximumValue - slider.minimumValue)
-                slider.sendActions(for: .valueChanged)
-            case .ended, .cancelled, .failed:
-                isPressed = false
-            default:
-                break
-            }
-        }
-    }
-}
-
 private struct VialRootPage: View {
-    let tab: VialTab
-
     @State private var isShowingDebugSheet = false
-    @State private var searchQuery = ""
 
     var body: some View {
-        VialHeaderScrollView(title: tab.title) {
-            pageContent
-                .padding(.horizontal, 20)
-                .padding(.bottom, 32)
+        VialHeaderScrollView(title: "Vial", showDebug: { isShowingDebugSheet = true }) {
+            EmptyView()
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $isShowingDebugSheet) {
             NavigationStack {
                 VialDebugSettingsView()
@@ -540,52 +39,217 @@ private struct VialRootPage: View {
             .presentationDragIndicator(.visible)
         }
     }
-
-    @ViewBuilder
-    private var pageContent: some View {
-        switch tab {
-        case .home, .discover, .radio:
-            EmptyView()
-        case .library:
-            VialActionRow("调试功能", systemImage: "ladybug") {
-                isShowingDebugSheet = true
-            }
-        case .search:
-            HStack(spacing: 12) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                TextField("搜索内容或频道", text: $searchQuery)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-            }
-            .padding(14)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
-        }
-    }
-}
-
-struct VialActionRow: View {
-    let title: LocalizedStringKey
-    let systemImage: String
-    let action: () -> Void
-
-    init(_ title: LocalizedStringKey, systemImage: String, action: @escaping () -> Void) {
-        self.title = title
-        self.systemImage = systemImage
-        self.action = action
-    }
-
-    var body: some View {
-        Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
 }
 
 #if DEBUG
+private struct PlayerTransitionPrototype: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> DemoController { DemoController() }
+
+    func updateUIViewController(_ controller: DemoController, context: Context) {}
+
+    final class DemoController: UIViewController {
+        private let miniPlayer = UIButton(type: .system)
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .systemGroupedBackground
+            var configuration = UIButton.Configuration.filled()
+            configuration.title = "展开测试播放器"
+            configuration.image = UIImage(systemName: "waveform")
+            configuration.imagePadding = 12
+            configuration.cornerStyle = .large
+            configuration.baseBackgroundColor = .systemIndigo
+            miniPlayer.configuration = configuration
+            miniPlayer.addTarget(self, action: #selector(openPlayer), for: .touchUpInside)
+            miniPlayer.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(miniPlayer)
+            let area = view.safeAreaLayoutGuide
+            NSLayoutConstraint.activate([
+                miniPlayer.leadingAnchor.constraint(equalTo: area.leadingAnchor, constant: 20),
+                miniPlayer.trailingAnchor.constraint(equalTo: area.trailingAnchor, constant: -20),
+                miniPlayer.bottomAnchor.constraint(equalTo: area.bottomAnchor, constant: -20),
+                miniPlayer.heightAnchor.constraint(equalToConstant: 58)
+            ])
+        }
+
+        @objc private func openPlayer() {
+            guard presentedViewController == nil else { return }
+            let player = PanelController(source: miniPlayer)
+            present(player, animated: false)
+        }
+    }
+
+    final class PanelController: UIViewController, UIGestureRecognizerDelegate {
+        private weak var source: UIView?
+        private let panel = UIView()
+        private let artwork = UIImageView(image: UIImage(systemName: "waveform"))
+        private let close = UIButton(type: .system)
+        private var animator: UIViewPropertyAnimator?
+        private var opened = false
+        private var closing = false
+
+        init(source: UIView) {
+            self.source = source
+            super.init(nibName: nil, bundle: nil)
+            modalPresentationStyle = .overFullScreen
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            view.accessibilityViewIsModal = true
+            panel.backgroundColor = .systemIndigo
+            panel.clipsToBounds = true
+            view.addSubview(panel)
+            artwork.contentMode = .scaleAspectFit
+            artwork.tintColor = .white
+            artwork.backgroundColor = .white.withAlphaComponent(0.18)
+            artwork.clipsToBounds = true
+            panel.addSubview(artwork)
+            var configuration = UIButton.Configuration.tinted()
+            configuration.image = UIImage(systemName: "chevron.down")
+            configuration.baseForegroundColor = .white
+            close.configuration = configuration
+            close.accessibilityLabel = "收起播放器"
+            close.addTarget(self, action: #selector(closePlayer), for: .touchUpInside)
+            panel.addSubview(close)
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(drag(_:)))
+            pan.delegate = self
+            panel.addGestureRecognizer(pan)
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            guard !opened else { return }
+            opened = true
+            layoutPanel(expanded: false)
+            source?.alpha = 0
+            animatePanel(expanded: true)
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            if !opened { layoutPanel(expanded: false) }
+        }
+
+        private func layoutPanel(expanded: Bool) {
+            let sourceFrame = source.map { view.convert($0.bounds, from: $0) } ?? view.bounds
+            panel.frame = expanded ? view.bounds : sourceFrame
+            panel.layer.cornerRadius = expanded ? 0 : 16
+            let available = panel.bounds.width - 48
+            let side = expanded ? max(1, min(available, panel.bounds.height * 0.44)) : 24
+            let x = expanded ? (panel.bounds.width - side) / 2 : 16
+            let y = expanded ? view.safeAreaInsets.top + 90 : (panel.bounds.height - side) / 2
+            artwork.frame = CGRect(x: x, y: y, width: side, height: side)
+            artwork.layer.cornerRadius = expanded ? 24 : 6
+            close.frame = CGRect(x: panel.bounds.width - 64, y: view.safeAreaInsets.top + 12, width: 48, height: 44)
+            close.alpha = expanded ? 1 : 0
+        }
+
+        private func animatePanel(expanded: Bool) {
+            let duration: TimeInterval = UIAccessibility.isReduceMotionEnabled ? 0 : 0.35
+            let animator = UIViewPropertyAnimator(duration: duration, dampingRatio: 0.87) { [weak self] in
+                self?.layoutPanel(expanded: expanded)
+            }
+            animator.addCompletion { [weak self] _ in
+                guard let self else { return }
+                self.animator = nil
+                if !expanded {
+                    self.source?.alpha = 1
+                    self.dismiss(animated: false)
+                }
+            }
+            self.animator = animator
+            animator.startAnimation()
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard animator == nil, !closing, let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let velocity = pan.velocity(in: view)
+            return velocity.y > abs(velocity.x)
+        }
+
+        @objc private func drag(_ pan: UIPanGestureRecognizer) {
+            let offset = max(0, pan.translation(in: view).y)
+            switch pan.state {
+            case .changed:
+                panel.frame.origin.y = offset
+            case .ended:
+                let projected = offset + max(0, pan.velocity(in: view).y) * 0.2
+                if projected > view.bounds.height * 0.4 { closePlayer() }
+                else { animatePanel(expanded: true) }
+            case .cancelled, .failed:
+                animatePanel(expanded: true)
+            default:
+                break
+            }
+        }
+
+        @objc private func closePlayer() {
+            guard animator == nil, !closing else { return }
+            closing = true
+            animatePanel(expanded: false)
+        }
+
+        override func accessibilityPerformEscape() -> Bool {
+            closePlayer()
+            return true
+        }
+    }
+}
+
+private struct SystemMusicPlaybackPrototype: View {
+    @State private var status = MPMediaLibrary.authorizationStatus()
+    @State private var title = ""
+    @State private var playing = false
+    private var player: MPMusicPlayerController { .systemMusicPlayer }
+
+    var body: some View {
+        Section("系统音乐播放测试") {
+            if status == .authorized {
+                LabeledContent("当前曲目", value: title.isEmpty ? "无" : title)
+                Button(playing ? "暂停" : "播放", systemImage: playing ? "pause.fill" : "play.fill") {
+                    if playing { player.pause() } else { player.play() }
+                }
+                .disabled(title.isEmpty)
+                Button("刷新状态", systemImage: "arrow.clockwise", action: refresh)
+            } else if status == .notDetermined {
+                Button("授权访问媒体资料库") {
+                    MPMediaLibrary.requestAuthorization { result in
+                        Task { @MainActor in
+                            status = result
+                            refresh()
+                        }
+                    }
+                }
+            } else {
+                Text("可在系统设置中更改媒体资料库权限。")
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .MPMusicPlayerControllerPlaybackStateDidChange)) { _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: .MPMusicPlayerControllerNowPlayingItemDidChange)) { _ in refresh() }
+        .task(id: status == .authorized) {
+            guard status == .authorized else { return }
+            player.beginGeneratingPlaybackNotifications()
+            defer { player.endGeneratingPlaybackNotifications() }
+            refresh()
+            try? await Task.sleep(for: .seconds(86_400))
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            status = MPMediaLibrary.authorizationStatus()
+            refresh()
+        }
+    }
+
+    private func refresh() {
+        guard status == .authorized else { return }
+        title = player.nowPlayingItem.map { $0.title ?? "未知曲目" } ?? ""
+        playing = player.playbackState == .playing
+    }
+}
+
 @MainActor
 private enum MediaCoreUIProbe {
     private static var handle: UnsafeMutableRawPointer?
@@ -685,10 +349,7 @@ private struct VialDebugSettingsView: View {
     @State private var musicUIProbeResult: String?
     @State private var mediaCoreUIProbeResult: String?
     #endif
-    private var miniArtwork = MiniPlayerArtworkSettings()
-    private var grabberSettings = PlayerGrabberSettings()
     @ObservedObject private var layout = VialHeaderSettings.shared
-    @ObservedObject private var accountRow = VialAccountRowSettings.shared
     @AppStorage("debug.header.lightTint") private var lightTint = "#FFFFFF"
     @AppStorage("debug.header.darkTint") private var darkTint = "#000000"
 
@@ -703,18 +364,14 @@ private struct VialDebugSettingsView: View {
                 }
             }
 
-            Section {
-                DisclosureGroup("迷你播放器封面") {
-                    Stepper("左边距 \(miniArtwork.leading) pt", value: miniArtwork.$leading, in: 0...32)
-                    Stepper("右边距 \(miniArtwork.trailing) pt", value: miniArtwork.$trailing, in: 0...32)
-                    Stepper("封面边长 \(miniArtwork.side) pt", value: miniArtwork.$side, in: 16...44)
-                    Button("恢复默认值", systemImage: "arrow.counterclockwise") {
-                        miniArtwork.reset()
-                    }
-                }
+            #if DEBUG
+            SystemMusicPlaybackPrototype()
+            NavigationLink("播放器转场测试") {
+                PlayerTransitionPrototype()
+                    .navigationTitle("播放器转场测试")
+                    .navigationBarTitleDisplayMode(.inline)
             }
 
-            #if DEBUG
             Section("MusicUI.framework") {
                 Button("测试框架加载", systemImage: "checkmark.circle") {
                     musicUIProbeResult = MusicUIProbe.run()
@@ -736,42 +393,6 @@ private struct VialDebugSettingsView: View {
                 }
             }
             #endif
-
-            Section {
-                DisclosureGroup("播放器白条") {
-                    Stepper("距顶部安全区 \(grabberSettings.topGap) pt", value: grabberSettings.$topGap, in: 0...80)
-                    Stepper("横向长度 \(grabberSettings.length) pt", value: grabberSettings.$length, in: 12...160)
-                    Stepper("厚度 \(grabberSettings.thickness) pt", value: grabberSettings.$thickness, in: 1...16)
-                    ColorPicker("颜色", selection: VialHeaderTint.binding(grabberSettings.$color), supportsOpacity: false)
-                    Stepper("不透明度 \(grabberSettings.opacity)%", value: grabberSettings.$opacity, in: 0...100)
-                    Button("恢复默认值", systemImage: "arrow.counterclockwise") {
-                        grabberSettings.reset()
-                    }
-                }
-            }
-
-            Section {
-                DisclosureGroup("账号信息行") {
-                    ForEach(VialAccountRowSettings.Metric.allCases, id: \.rawValue) { metric in
-                        let configuration = metric.configuration
-                        Stepper(
-                            value: Binding(get: { accountRow[metric] }, set: { accountRow[metric] = $0 }),
-                            in: configuration.range
-                        ) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(configuration.label)
-                                Text("\(accountRow[metric]) pt")
-                                    .font(.footnote)
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    Button("恢复默认值", systemImage: "arrow.counterclockwise") {
-                        accountRow.reset()
-                    }
-                }
-            }
 
             Section {
                 DisclosureGroup("导航栏 Header") {

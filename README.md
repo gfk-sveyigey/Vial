@@ -4,9 +4,7 @@ iOS 应用，Bundle Identifier：`com.aholic.vial`。最低支持 iOS 26.0，版
 
 ## 导航
 
-基础标签栏依次为 **主页、新发现、广播、资料库、搜索**。搜索默认与其他页面共用标签栏；开启“独立搜索页面”后，搜索页使用系统搜索标签角色。标签栏收缩与各页面显示状态在 iOS「设置」App 的 Vial 设置项中配置。搜索始终显示，不能隐藏。
-
-导航 Header 使用自定义 SwiftUI 视图，滚动时可收缩。临时调试入口位于资料库页面，调试内容以 Sheet 呈现。
+应用首页保留可收缩的 SwiftUI Header。点击右上角的瓢虫按钮打开调试面板，Debug 构建可在面板中运行 MusicUI 和 MediaCoreUI 探针。
 
 ## GitHub Actions
 

@@ -93,7 +93,7 @@ private struct MediaHeaderGeometry {
 struct VialHeaderScrollView<Content: View>: View {
     let title: String
     private let content: Content
-    @State private var showsAccount = false
+    private let showDebug: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .largeTitle) private var mediaTitleScale: CGFloat = 1
@@ -108,8 +108,9 @@ struct VialHeaderScrollView<Content: View>: View {
     @State private var hidesMediaGlassForCollapse = false
     @State private var followsReleasedMediaHeaderSnap = false
 
-    init(title: String, @ViewBuilder content: () -> Content) {
+    init(title: String, showDebug: @escaping () -> Void, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.showDebug = showDebug
         self.content = content()
     }
 
@@ -156,9 +157,6 @@ struct VialHeaderScrollView<Content: View>: View {
                 mediaHeader(topInset: topInset)
             }
             .ignoresSafeArea(.container, edges: .top)
-        }
-        .sheet(isPresented: $showsAccount) {
-            VialAccountSheet()
         }
         .task(id: mediaHeaderSnap) {
             guard let snap = mediaHeaderSnap else { return }
@@ -249,16 +247,14 @@ struct VialHeaderScrollView<Content: View>: View {
                             .minimumScaleFactor(0.6)
                             .accessibilityAddTraits(.isHeader)
                         Spacer(minLength: 8)
-                        Button {
-                            showsAccount = true
-                        } label: {
-                            Image(systemName: "person.crop.circle")
+                        Button(action: showDebug) {
+                            Image(systemName: "ladybug")
                                 .font(.system(size: 30, weight: .medium))
                                 .frame(width: 36, height: 36)
                         }
                         .buttonStyle(.glass)
                         .buttonBorderShape(.circle)
-                        .accessibilityLabel("账户")
+                        .accessibilityLabel("调试功能")
                     }
                         .foregroundStyle(Color(uiColor: .label))
                         .padding(.horizontal, 15)
@@ -428,67 +424,6 @@ struct VialHeaderScrollView<Content: View>: View {
         }
     }
 
-}
-
-private struct VialAccountSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @ObservedObject private var row = VialAccountRowSettings.shared
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 14) {
-                        Image(systemName: "person.crop.circle.fill")
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: CGFloat(row[.avatarSize]), height: CGFloat(row[.avatarSize]))
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("未登录")
-                                .font(.system(size: CGFloat(row[.usernameSize]), weight: .semibold))
-                            Text("占位信息")
-                                .font(.system(size: CGFloat(row[.detailSize])))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.top, CGFloat(row[.top]))
-                    .padding(.bottom, CGFloat(row[.bottom]))
-                    .padding(.leading, CGFloat(row[.leading]))
-                    .padding(.trailing, CGFloat(row[.trailing]))
-                    .frame(maxWidth: .infinity, minHeight: CGFloat(row[.height]), alignment: .leading)
-                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
-                    .padding(.top, CGFloat(row[.outerTop]))
-                    .padding(.bottom, CGFloat(row[.outerBottom]))
-                    .padding(.leading, CGFloat(row[.outerLeading]))
-                    .padding(.trailing, CGFloat(row[.outerTrailing]))
-                    .accessibilityElement(children: .combine)
-
-                    VialActionRow("应用设置", systemImage: "gear") {
-                        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-                        UIApplication.shared.open(url)
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 12)
-                }
-            }
-            .background(Color(uiColor: .systemBackground).ignoresSafeArea())
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Text("账户")
-                        .font(.headline)
-                        .accessibilityAddTraits(.isHeader)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(role: .close) { dismiss() }
-                }
-            }
-        }
-    }
 }
 
 private struct VialMediaStatusBarBlur: View {
