@@ -277,7 +277,10 @@ private struct VialTabsView: View {
             artworkSide: CGFloat(miniArtwork.side),
             artworkLeading: CGFloat(miniArtwork.leading)
         )
-        presenter.present(controller, animated: false)
+        if !UIAccessibility.isReduceMotionEnabled {
+            controller.preferredTransition = .zoom { [weak source] _ in source }
+        }
+        presenter.present(controller, animated: !UIAccessibility.isReduceMotionEnabled)
     }
 }
 
@@ -812,8 +815,8 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         panel.addGestureRecognizer(pan)
     }
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
         guard !opened else { return }
         opened = true
         let host = UIHostingController(rootView: playerContent)
@@ -824,10 +827,9 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         host.didMove(toParent: self)
         content = host
         panel.addSubview(artwork)
-        layoutPanel(expanded: false)
+        layoutPanel(expanded: true)
         lastLayoutSize = view.bounds.size
         lastSafeAreaInsets = view.safeAreaInsets
-        animate({ self.layoutPanel(expanded: true) })
     }
 
     override func viewDidLayoutSubviews() {
@@ -943,14 +945,7 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     private func closePlayer() {
         guard animator == nil, !closing else { return }
         closing = true
-        let currentFrame = panel.frame
-        UIView.performWithoutAnimation {
-            panel.transform = .identity
-            panel.frame = currentFrame
-        }
-        animate({ self.layoutPanel(expanded: false) }) { [weak self] in
-            self?.dismiss(animated: false)
-        }
+        dismiss(animated: !UIAccessibility.isReduceMotionEnabled)
     }
 
     override func accessibilityPerformEscape() -> Bool {
