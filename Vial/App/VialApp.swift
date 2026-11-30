@@ -2,6 +2,10 @@ import SwiftUI
 import UIKit
 import Observation
 import MediaPlayer
+#if DEBUG
+import Darwin
+import ObjectiveC
+#endif
 
 @main
 struct VialApp: App {
@@ -581,7 +585,43 @@ struct VialActionRow: View {
     }
 }
 
+#if DEBUG
+@MainActor
+private enum MusicUIProbe {
+    private static let imagePath = "/System/Library/PrivateFrameworks/MusicUI.framework/MusicUI"
+    private static var handle: UnsafeMutableRawPointer?
+
+    static func run() -> String {
+        let runtime = "iOS \(UIDevice.current.systemVersion)"
+        if handle == nil {
+            handle = dlopen(imagePath, RTLD_NOW | RTLD_LOCAL)
+        }
+        guard handle != nil else {
+            let error = dlerror().map { String(cString: $0) } ?? "未知错误"
+            return "\(runtime)\n加载失败\n\(error)"
+        }
+
+        var count: UInt32 = 0
+        guard let names = objc_copyClassNamesForImage(imagePath, &count) else {
+            return "\(runtime)\n加载成功；未发现可枚举的 Objective-C 类。"
+        }
+        defer { free(UnsafeMutableRawPointer(mutating: names)) }
+
+        let candidates = (0..<Int(count)).compactMap { index -> String? in
+            let name = String(cString: names[index])
+            let key = name.lowercased()
+            return key.contains("player") || key.contains("nowplaying") || key.contains("playback") ? name : nil
+        }.sorted()
+        let summary = "\(runtime)\n加载成功；Objective-C 类：\(count)，名称匹配：\(candidates.count)。"
+        return ([summary] + Array(candidates.prefix(20))).joined(separator: "\n")
+    }
+}
+#endif
+
 private struct VialDebugSettingsView: View {
+    #if DEBUG
+    @State private var musicUIProbeResult: String?
+    #endif
     private var miniArtwork = MiniPlayerArtworkSettings()
     private var grabberSettings = PlayerGrabberSettings()
     @ObservedObject private var layout = VialHeaderSettings.shared
@@ -610,6 +650,19 @@ private struct VialDebugSettingsView: View {
                     }
                 }
             }
+
+            #if DEBUG
+            Section("MusicUI.framework") {
+                Button("测试框架加载", systemImage: "checkmark.circle") {
+                    musicUIProbeResult = MusicUIProbe.run()
+                }
+                if let musicUIProbeResult {
+                    Text(verbatim: musicUIProbeResult)
+                        .font(.footnote.monospaced())
+                        .textSelection(.enabled)
+                }
+            }
+            #endif
 
             Section {
                 DisclosureGroup("播放器白条") {
