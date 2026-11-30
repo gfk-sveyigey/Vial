@@ -320,6 +320,8 @@ private struct VialPlayerView: View {
     @State private var elapsed = 0.0
     @State private var playing = false
     @State private var seeking = false
+    @State private var shuffled = false
+    @State private var repeatMode: MPMusicRepeatMode = .none
     @State private var libraryAuthorization = MPMediaLibrary.authorizationStatus()
     let updateArtwork: (MPMediaItemArtwork?) -> Void
     private let clock = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
@@ -332,26 +334,30 @@ private struct VialPlayerView: View {
 
     var body: some View {
         GeometryReader { viewport in
-            let isCompact = viewport.size.height < 560
-            let spacing: CGFloat = isCompact ? 12 : 24
-            VStack(spacing: 24) {
+            let isCompact = viewport.size.height < 660
+            let spacing: CGFloat = isCompact ? 8 : 16
+            VStack(spacing: spacing) {
                 Color.clear.frame(height: artworkHeight)
                     .accessibilityHidden(true)
 
                 VStack(spacing: spacing) {
-                    HStack(alignment: .center) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item?.title ?? "未在播放").font(.title2.bold()).lineLimit(1)
-                            if let artist = item?.artist {
-                                Text(artist).foregroundStyle(.secondary).lineLimit(1)
-                            }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item?.title ?? "未在播放").font(.title2.bold()).lineLimit(1)
+                        if let artist = item?.artist {
+                            Text(artist).foregroundStyle(.secondary).lineLimit(1)
                         }
-                        Spacer()
-                        PlayerRoutePicker().frame(width: 44, height: 44)
                     }
-                    transportControls
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     progressControls
-                    PlayerVolumeControl().frame(height: 32)
+                    transportControls
+                    HStack(spacing: 12) {
+                        Image(systemName: "speaker.fill").accessibilityHidden(true)
+                        PlayerVolumeControl().frame(height: 32)
+                        Image(systemName: "speaker.wave.3.fill").accessibilityHidden(true)
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    playbackOptions
                     if libraryAuthorization == .notDetermined {
                         Button("连接系统音乐") {
                             MPMediaLibrary.requestAuthorization { _ in
@@ -364,7 +370,7 @@ private struct VialPlayerView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 440)
                 .padding(.horizontal, 24)
-                .padding(.bottom, spacing)
+                .padding(.bottom, isCompact ? 4 : 12)
             }
             .frame(maxWidth: .infinity)
             .frame(maxHeight: .infinity, alignment: .top)
@@ -429,6 +435,38 @@ private struct VialPlayerView: View {
         .disabled(item == nil)
     }
 
+    private var playbackOptions: some View {
+        HStack {
+            Button("随机播放", systemImage: "shuffle") {
+                player.shuffleMode = shuffled ? .off : .songs
+                refresh()
+            }
+            .tint(shuffled ? Color.indigo : Color.secondary)
+            .accessibilityAddTraits(shuffled ? .isSelected : [])
+            .disabled(item == nil)
+
+            Spacer()
+            PlayerRoutePicker().frame(width: 44, height: 44)
+            Spacer()
+
+            Button("循环播放", systemImage: repeatMode == .one ? "repeat.1" : "repeat") {
+                switch repeatMode {
+                case .none, .default: player.repeatMode = .all
+                case .all: player.repeatMode = .one
+                case .one: player.repeatMode = .none
+                @unknown default: player.repeatMode = .none
+                }
+                refresh()
+            }
+            .tint(repeatMode == .all || repeatMode == .one ? Color.indigo : Color.secondary)
+            .accessibilityValue(repeatMode == .one ? "单曲循环" : repeatMode == .all ? "全部循环" : "关闭")
+            .disabled(item == nil)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle)
+    }
+
     private func refresh() {
         libraryAuthorization = MPMediaLibrary.authorizationStatus()
         guard libraryAuthorization == .authorized else {
@@ -436,6 +474,8 @@ private struct VialPlayerView: View {
             item = nil
             elapsed = 0
             playing = false
+            shuffled = false
+            repeatMode = .none
             return
         }
         let currentItem = player.nowPlayingItem
@@ -448,6 +488,8 @@ private struct VialPlayerView: View {
             elapsed = time.isFinite ? min(max(0, time), max(0, duration)) : 0
         }
         playing = player.playbackState == .playing
+        shuffled = player.shuffleMode == .songs || player.shuffleMode == .albums
+        repeatMode = player.repeatMode
     }
 
     private func timeLabel(_ time: Double) -> String {
@@ -647,7 +689,9 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     }
 
     private var expandedArtworkSide: CGFloat {
-        max(1, min(view.bounds.width - 48, view.bounds.height * 0.42))
+        let availableHeight = view.bounds.height - view.safeAreaInsets.top - view.safeAreaInsets.bottom
+        let controlsHeight: CGFloat = availableHeight < 660 ? 330 : 390
+        return max(1, min(view.bounds.width - 48, availableHeight * 0.48, availableHeight - controlsHeight))
     }
 
     private var playerContent: VialPlayerView {
@@ -812,6 +856,32 @@ private struct SystemMusicPlaybackPrototype: View {
 private enum MediaCoreUIProbe {
     private static var handle: UnsafeMutableRawPointer?
 
+    static func inspectControls() -> String {
+        _ = run()
+        let controls = [
+            ("封面背景", "_TtC11MediaCoreUI37NowPlayingCustomArtworkBackgroundView"),
+            ("歌名", "NowPlayingTrackTitleStackView"),
+            ("进度", "_TtC5Music17PlayerTimeControl"),
+            ("播放按钮", "_TtC5Music25NowPlayingTransportButton"),
+            ("音量", "_TtC5Music12VolumeSlider"),
+        ]
+        return controls.map { label, name in
+            let status = NSClassFromString(name) is UIView.Type ? "类可解析" : "类不可解析"
+            return "\(label) · \(status)"
+        }.joined(separator: "\n")
+    }
+
+    static func makeArtworkBackground() -> UIView? {
+        _ = run()
+        let className = "_TtC11MediaCoreUI37NowPlayingCustomArtworkBackgroundView"
+        guard let type = NSClassFromString(className) as? UIView.Type else { return nil }
+        let selector = NSSelectorFromString("new")
+        guard let method = class_getClassMethod(type, selector) else { return nil }
+        typealias NewView = @convention(c) (AnyObject, Selector) -> Unmanaged<AnyObject>?
+        let create = unsafeBitCast(method_getImplementation(method), to: NewView.self)
+        return create(type as AnyObject, selector)?.takeRetainedValue() as? UIView
+    }
+
     static func run() -> String {
         let path = "/System/Library/PrivateFrameworks/MediaCoreUI.framework/MediaCoreUI"
         let runtime = "iOS \(UIDevice.current.systemVersion)"
@@ -836,6 +906,14 @@ private enum MediaCoreUIProbe {
         }
         return ([runtime, "加载成功"] + results).joined(separator: "\n")
     }
+}
+
+private struct MusicArtworkBackgroundPreview: UIViewRepresentable {
+    let artworkBackground: UIView
+
+    func makeUIView(context: Context) -> UIView { artworkBackground }
+
+    func updateUIView(_ view: UIView, context: Context) {}
 }
 
 @MainActor
@@ -906,6 +984,8 @@ private struct VialDebugSettingsView: View {
     #if DEBUG
     @State private var musicUIProbeResult: String?
     @State private var mediaCoreUIProbeResult: String?
+    @State private var musicControlProbeResult: String?
+    @State private var musicArtworkBackground: UIView?
     #endif
     private var miniArtwork = MiniPlayerArtworkSettings()
     private var grabberSettings = PlayerGrabberSettings()
@@ -944,6 +1024,25 @@ private struct VialDebugSettingsView: View {
                     Text(verbatim: mediaCoreUIProbeResult)
                         .font(.footnote.monospaced())
                         .textSelection(.enabled)
+                }
+                Button("检查 Apple Music 专用控件") {
+                    let classes = MediaCoreUIProbe.inspectControls()
+                    let background = MediaCoreUIProbe.makeArtworkBackground()
+                    let construction = background == nil ? "封面背景构造失败" : "封面背景构造成功"
+                    musicArtworkBackground = background
+                    musicControlProbeResult = classes + "\n" + construction
+                }
+                if let musicControlProbeResult {
+                    Text(verbatim: musicControlProbeResult)
+                        .font(.footnote.monospaced())
+                        .textSelection(.enabled)
+                }
+                if let musicArtworkBackground {
+                    MusicArtworkBackgroundPreview(artworkBackground: musicArtworkBackground)
+                        .id(ObjectIdentifier(musicArtworkBackground))
+                        .frame(height: 120)
+                        .clipped()
+                        .accessibilityLabel("专用封面背景预览")
                 }
             }
             #endif
