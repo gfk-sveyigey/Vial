@@ -206,6 +206,7 @@ private struct VialTabsView: View {
     @Binding var selection: VialTab
     @State private var playerSource: UIView?
     @State private var playback = VialPlayback()
+    @AppStorage("debug.playerPreview") private var playerPreview = PlayerPreview.system
     private let playbackClock = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
     private var miniArtwork = MiniPlayerArtworkSettings()
 
@@ -241,7 +242,7 @@ private struct VialTabsView: View {
                         .accessibilityHidden(true)
                         .padding(.leading, CGFloat(miniArtwork.leading))
                         .padding(.trailing, CGFloat(miniArtwork.trailing))
-                        Text(playback.item?.title ?? "未在播放")
+                        Text(playback.title ?? "未在播放")
                             .font(.system(size: 14, weight: .medium))
                             .lineLimit(1)
                     }
@@ -252,10 +253,10 @@ private struct VialTabsView: View {
 
                 MediaPlayerButton(title: playback.isPlaying ? "暂停" : "播放",
                                   symbol: playback.isPlaying ? "pause.fill" : "play.fill",
-                                  isEnabled: playback.item != nil, transport: .playPause, action: { playback.toggle() })
+                                  isEnabled: playback.hasTrack, transport: .playPause, action: { playback.toggle() })
                     .frame(width: 44, height: 44)
                 MediaPlayerButton(title: "下一首", symbol: "forward.fill",
-                                  isEnabled: playback.item != nil, transport: .skip, action: { playback.next() })
+                                  isEnabled: playback.hasTrack, transport: .skip, action: { playback.next() })
                     .frame(width: 44, height: 44)
             }
             .labelStyle(.iconOnly)
@@ -265,7 +266,8 @@ private struct VialTabsView: View {
                 PlayerSourceMarker { playerSource = $0 }
             }
         }
-        .onAppear(perform: playback.refresh)
+        .onAppear { playback.setPreview(playerPreview) }
+        .onChange(of: playerPreview) { _, mode in playback.setPreview(mode) }
         .onReceive(playbackClock) { _ in playback.refresh() }
         .onChange(of: preferences.visibleTabs) { _, tabs in
             if !tabs.contains(selection) { selection = tabs.first ?? .search }
@@ -322,10 +324,65 @@ private struct PlayerGrabberSettings: DynamicProperty {
     }
 }
 
+private enum PlayerPreview: String, CaseIterable {
+    case system, empty, paused, playing
+
+    var title: String {
+        switch self {
+        case .system: "系统播放状态"
+        case .empty: "无曲目"
+        case .paused: "暂停"
+        case .playing: "播放"
+        }
+    }
+}
+
 @MainActor
 @Observable
 private final class VialPlayback {
-    private let player = MPMusicPlayerController.systemMusicPlayer
+    private var preview = PlayerPreview.system
+    private var previewIndex = 0
+    private var previewTick = Date()
+    private static let titles = ["Midnight Signal", "First Light"]
+
+    var title: String? { preview == .system ? item?.title : hasTrack ? Self.titles[previewIndex] : nil }
+    var artist: String? { preview == .system ? item?.artist : hasTrack ? "Vial" : nil }
+    var trackID: UInt64? { preview == .system ? item?.persistentID : hasTrack ? UInt64(previewIndex + 1) : nil }
+    var hasTrack: Bool { preview == .system ? item != nil : preview != .empty }
+
+    func setPreview(_ mode: PlayerPreview) {
+        if preview != mode {
+            preview = mode
+            item = nil
+            previewIndex = 0
+            position = 0
+            shuffles = false
+            repeatMode = .none
+            updatePreviewArtwork()
+        }
+        previewTick = Date()
+        refresh()
+    }
+
+    private func updatePreviewArtwork() {
+        guard preview == .paused || preview == .playing else { artwork = nil; return }
+        let size = CGSize(width: 360, height: 360)
+        artwork = UIGraphicsImageRenderer(size: size).image { context in
+            (previewIndex == 0 ? UIColor.systemTeal : UIColor.systemOrange).setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            (previewIndex == 0 ? UIColor.systemIndigo : UIColor.systemPink).setFill()
+            context.cgContext.fillEllipse(in: CGRect(x: 70, y: 70, width: 220, height: 220))
+        }
+    }
+
+    private func skipPreview() {
+        guard hasTrack else { return }
+        previewIndex = (previewIndex + 1) % Self.titles.count
+        position = 0
+        previewTick = Date()
+        updatePreviewArtwork()
+    }
+    private var player: MPMusicPlayerController { .systemMusicPlayer }
     private(set) var item: MPMediaItem?
     private(set) var artwork: UIImage?
     private(set) var isPlaying = false
@@ -335,11 +392,31 @@ private final class VialPlayback {
     private(set) var repeatMode: MPMusicRepeatMode = .none
 
     var duration: Double {
-        let duration = item?.playbackDuration ?? 0
+        let duration = preview == .system ? (item?.playbackDuration ?? 0) : (hasTrack ? 222 : 0)
         return duration.isFinite ? max(0, duration) : 0
     }
 
     func refresh() {
+        if preview != .system {
+            let now = Date()
+            canSeek = hasTrack
+            PlayerControlDiagnostics.recordPlaybackPreview(hasTrack: hasTrack)
+            isPlaying = preview == .playing
+            if isPlaying {
+                position = min(duration, position + max(0, now.timeIntervalSince(previewTick)))
+                if position >= duration {
+                    switch repeatMode {
+                    case .one: position = 0
+                    case .all: skipPreview()
+                    default:
+                        preview = .paused
+                        isPlaying = false
+                    }
+                }
+            }
+            previewTick = now
+            return
+        }
         let authorized = MPMediaLibrary.authorizationStatus() == .authorized
         let nowPlaying = authorized ? Self.privateObject(player, "_nowPlaying") : nil
         let current = nowPlaying.flatMap { Self.privateObject($0, "item") } as? MPMediaItem
@@ -364,6 +441,15 @@ private final class VialPlayback {
     }
 
     func toggle() {
+        if preview != .system {
+            if hasTrack {
+                if position >= duration { position = 0 }
+                preview = isPlaying ? .paused : .playing
+                previewTick = Date()
+                refresh()
+            }
+            return
+        }
         guard item != nil else { return }
         if isPlaying {
             let selector = NSSelectorFromString("pauseWithFadeoutDuration:")
@@ -377,6 +463,10 @@ private final class VialPlayback {
     }
 
     func previous() {
+        if preview != .system {
+            skipPreview()
+            return
+        }
         guard item != nil else { return }
         let selector = NSSelectorFromString("skipToBeginningOrPreviousItem")
         guard let method = Self.privateMethod(player, selector, returns: ["v"]) else { return }
@@ -386,6 +476,10 @@ private final class VialPlayback {
     }
 
     func next() {
+        if preview != .system {
+            skipPreview()
+            return
+        }
         guard item != nil else { return }
         player.skipToNextItem()
         refresh()
@@ -394,7 +488,7 @@ private final class VialPlayback {
     func seek(to value: Double) {
         guard canSeek, duration > 0, value.isFinite else { return }
         let time = min(duration, max(0, value))
-        player.currentPlaybackTime = time
+        if preview == .system { player.currentPlaybackTime = time }
         position = time
     }
 
@@ -413,6 +507,12 @@ private final class VialPlayback {
     }
 
     func upcomingItems() -> [QueueEntry]? {
+        if preview != .system {
+            guard hasTrack else { return [] }
+            return Self.titles.enumerated().filter { $0.offset != previewIndex }.map {
+                QueueEntry(id: UInt($0.offset + 1), title: $0.element, artist: "Vial")
+            }
+        }
         guard item != nil else { return [] }
 
         let countSelector = NSSelectorFromString("numberOfItems")
@@ -459,12 +559,20 @@ private final class VialPlayback {
     }
 
     func toggleShuffle() {
+        if preview != .system {
+            if hasTrack { shuffles.toggle() }
+            return
+        }
         guard item != nil else { return }
         player.shuffleMode = shuffles ? .off : .songs
         refresh()
     }
 
     func cycleRepeat() {
+        if preview != .system {
+            if hasTrack { repeatMode = repeatMode == .none ? .all : repeatMode == .all ? .one : .none }
+            return
+        }
         guard item != nil else { return }
         switch repeatMode {
         case .all: player.repeatMode = .one
@@ -507,11 +615,11 @@ private struct VialPlayerView: View {
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(playback.item?.title ?? "未在播放")
+                    Text(playback.title ?? "未在播放")
                         .font(.headline)
                         .foregroundStyle(Color(uiColor: .label))
                         .lineLimit(1)
-                    if let artist = playback.item?.artist {
+                    if let artist = playback.artist {
                         Text(artist)
                             .font(.subheadline)
                             .foregroundStyle(Color(uiColor: .secondaryLabel))
@@ -529,7 +637,7 @@ private struct VialPlayerView: View {
             .overlay(alignment: .top) { grabber }
             .padding(panelSafeArea)
             .background {
-                if playback.item != nil {
+                if playback.hasTrack {
                     playingBackground
                 }
             }
@@ -537,7 +645,7 @@ private struct VialPlayerView: View {
             .ignoresSafeArea(.container)
             .accessibilityAddTraits(.isModal)
             .onChange(of: playback.artwork, initial: true) { _, image in updateArtwork(image) }
-            .onChange(of: playback.item?.persistentID) { _, _ in
+            .onChange(of: playback.trackID) { _, _ in
                 seekPosition = nil
                 if showsQueue { queueEntries = playback.upcomingItems() }
             }
@@ -604,21 +712,21 @@ private struct VialPlayerView: View {
             .foregroundStyle(.secondary)
 
             HStack(spacing: 8) {
-                MediaPlayerButton(title: "随机播放", symbol: "shuffle", isEnabled: playback.item != nil,
+                MediaPlayerButton(title: "随机播放", symbol: "shuffle", isEnabled: playback.hasTrack,
                                   isSelected: playback.shuffles, action: { playback.toggleShuffle() })
                     .frame(width: 44, height: 44)
                 MediaPlayerButton(title: "上一首", symbol: "backward.end.fill",
-                                  isEnabled: playback.item != nil, transport: .skip, action: { playback.previous() })
+                                  isEnabled: playback.hasTrack, transport: .skip, action: { playback.previous() })
                     .frame(width: 44, height: 44)
                 MediaPlayerButton(title: playback.isPlaying ? "暂停" : "播放",
                                   symbol: playback.isPlaying ? "pause.fill" : "play.fill",
-                                  isEnabled: playback.item != nil, transport: .playPause, action: { playback.toggle() })
+                                  isEnabled: playback.hasTrack, transport: .playPause, action: { playback.toggle() })
                     .frame(width: 44, height: 44)
                 MediaPlayerButton(title: "下一首", symbol: "forward.end.fill",
-                                  isEnabled: playback.item != nil, transport: .skip, action: { playback.next() })
+                                  isEnabled: playback.hasTrack, transport: .skip, action: { playback.next() })
                     .frame(width: 44, height: 44)
                 MediaPlayerButton(title: "循环播放", symbol: playback.repeatMode == .one ? "repeat.1" : "repeat",
-                                  isEnabled: playback.item != nil,
+                                  isEnabled: playback.hasTrack,
                                   isSelected: playback.repeatMode == .one || playback.repeatMode == .all,
                                   value: playback.repeatMode == .one ? "单曲循环" : playback.repeatMode == .all ? "全部循环" : "关闭",
                                   action: { playback.cycleRepeat() })
@@ -626,7 +734,7 @@ private struct VialPlayerView: View {
             }
 
             HStack(spacing: 8) {
-                MediaPlayerButton(title: "播放队列", symbol: "list.bullet", isEnabled: playback.item != nil) {
+                MediaPlayerButton(title: "播放队列", symbol: "list.bullet", isEnabled: playback.hasTrack) {
                     queueEntries = playback.upcomingItems()
                     showsQueue = true
                 }
@@ -640,8 +748,6 @@ private struct VialPlayerView: View {
                     .frame(width: 44, height: 44)
             }
         }
-        .padding(14)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
     }
 
     private var queueSheet: some View {
@@ -930,6 +1036,10 @@ private enum PlayerControlDiagnostics {
 
     static func recordTransport(_ name: String, mounted: Bool) {
         constructed[name] = mounted ? "已挂载 CAAR 并提交状态，待真机确认绘制" : "CAAR 不可用，使用静态图标"
+    }
+
+    static func recordPlaybackPreview(hasTrack: Bool) {
+        playback = hasTrack ? "本地预览：有模拟曲目及封面" : "本地预览：无当前曲目"
     }
 
     static func recordPlayback(authorized: Bool, hasItem: Bool, hasArtwork: Bool) {
@@ -1639,6 +1749,7 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
 }
 
 private struct VialDebugSettingsView: View {
+    @AppStorage("debug.playerPreview") private var playerPreview = PlayerPreview.system
     @State private var playerControlReport: String?
     @State private var libraryAuthorization = MPMediaLibrary.authorizationStatus()
     private var miniArtwork = MiniPlayerArtworkSettings()
@@ -1650,6 +1761,11 @@ private struct VialDebugSettingsView: View {
     var body: some View {
         Form {
             Section {
+                Picker("播放器预览", selection: $playerPreview) {
+                    ForEach(PlayerPreview.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
                 Button("检查播放器控件", systemImage: "waveform") {
                     playerControlReport = PlayerControlDiagnostics.report()
                 }
