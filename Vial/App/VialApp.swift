@@ -248,14 +248,13 @@ private struct VialTabsView: View {
                 }
                 .accessibilityHint("打开全屏播放器")
 
-                Button(playback.isPlaying ? "暂停" : "播放",
-                       systemImage: playback.isPlaying ? "pause.fill" : "play.fill",
-                       action: playback.toggle)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .disabled(playback.item == nil)
-                Button("下一首", systemImage: "forward.fill", action: playback.next)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .disabled(playback.item == nil)
+                MediaPlayerButton(title: playback.isPlaying ? "暂停" : "播放",
+                                  symbol: playback.isPlaying ? "pause.fill" : "play.fill",
+                                  isEnabled: playback.item != nil, action: { playback.toggle() })
+                    .frame(width: 44, height: 44)
+                MediaPlayerButton(title: "下一首", symbol: "forward.fill",
+                                  isEnabled: playback.item != nil, action: { playback.next() })
+                    .frame(width: 44, height: 44)
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.plain)
@@ -334,7 +333,6 @@ private final class VialPlayback {
     private(set) var isPlaying = false
     private(set) var position = 0.0
     private(set) var canSeek = false
-    private(set) var volume: Float?
     private(set) var shuffles = false
     private(set) var repeatMode: MPMusicRepeatMode = .none
 
@@ -362,16 +360,6 @@ private final class VialPlayback {
             canSeek = duration > 0 && time.isFinite
         }
         position = time.isFinite ? min(duration, max(0, time)) : 0
-        let volumeSelector = NSSelectorFromString("volumeValue")
-        if let controller = Self.privateObject(player, "volumeController"),
-           Self.privateMethod(controller, NSSelectorFromString("setVolumeValue:"), returns: ["v"], argument: ["f"]) != nil,
-           let method = Self.privateMethod(controller, volumeSelector, returns: ["f"]) {
-            typealias Getter = @convention(c) (AnyObject, Selector) -> Float
-            let value = unsafeBitCast(method_getImplementation(method), to: Getter.self)(controller, volumeSelector)
-            volume = value.isFinite ? min(1, max(0, value)) : nil
-        } else {
-            volume = nil
-        }
         shuffles = current != nil && (player.shuffleMode == .songs || player.shuffleMode == .albums)
         repeatMode = current == nil ? .none : player.repeatMode
     }
@@ -409,16 +397,6 @@ private final class VialPlayback {
         let time = min(duration, max(0, value))
         player.currentPlaybackTime = time
         position = time
-    }
-
-    func setVolume(_ value: Float) {
-        let selector = NSSelectorFromString("setVolumeValue:")
-        guard value.isFinite, let controller = Self.privateObject(player, "volumeController"),
-              let method = Self.privateMethod(controller, selector, returns: ["v"], argument: ["f"]) else { return }
-        typealias Setter = @convention(c) (AnyObject, Selector, Float) -> Void
-        let volume = min(1, max(0, value))
-        unsafeBitCast(method_getImplementation(method), to: Setter.self)(controller, selector, volume)
-        self.volume = volume
     }
 
     private static func privateObject(_ object: NSObject, _ name: String) -> NSObject? {
@@ -616,44 +594,37 @@ private struct VialPlayerView: View {
             .foregroundStyle(.secondary)
 
             HStack(spacing: 8) {
-                Button("随机播放", systemImage: "shuffle", action: playback.toggleShuffle)
-                    .tint(playback.shuffles ? Color.indigo : Color.secondary)
-                    .accessibilityAddTraits(playback.shuffles ? .isSelected : [])
-                Button("上一首", systemImage: "backward.end.fill", action: playback.previous)
-                Button(playback.isPlaying ? "暂停" : "播放",
-                       systemImage: playback.isPlaying ? "pause.fill" : "play.fill",
-                       action: playback.toggle)
-                    .buttonStyle(.borderedProminent)
-                Button("下一首", systemImage: "forward.end.fill", action: playback.next)
-                Button("循环播放", systemImage: playback.repeatMode == .one ? "repeat.1" : "repeat",
-                       action: playback.cycleRepeat)
-                    .tint(playback.repeatMode == .one || playback.repeatMode == .all ? Color.indigo : Color.secondary)
-                    .accessibilityValue(playback.repeatMode == .one ? "单曲循环" : playback.repeatMode == .all ? "全部循环" : "关闭")
+                MediaPlayerButton(title: "随机播放", symbol: "shuffle", isEnabled: playback.item != nil,
+                                  isSelected: playback.shuffles, action: { playback.toggleShuffle() })
+                    .frame(width: 44, height: 44)
+                MediaPlayerButton(title: "上一首", symbol: "backward.end.fill",
+                                  isEnabled: playback.item != nil, action: { playback.previous() })
+                    .frame(width: 44, height: 44)
+                MediaPlayerButton(title: playback.isPlaying ? "暂停" : "播放",
+                                  symbol: playback.isPlaying ? "pause.fill" : "play.fill",
+                                  isEnabled: playback.item != nil, action: { playback.toggle() })
+                    .frame(width: 44, height: 44)
+                MediaPlayerButton(title: "下一首", symbol: "forward.end.fill",
+                                  isEnabled: playback.item != nil, action: { playback.next() })
+                    .frame(width: 44, height: 44)
+                MediaPlayerButton(title: "循环播放", symbol: playback.repeatMode == .one ? "repeat.1" : "repeat",
+                                  isEnabled: playback.item != nil,
+                                  isSelected: playback.repeatMode == .one || playback.repeatMode == .all,
+                                  value: playback.repeatMode == .one ? "单曲循环" : playback.repeatMode == .all ? "全部循环" : "关闭",
+                                  action: { playback.cycleRepeat() })
+                    .frame(width: 44, height: 44)
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.bordered)
-            .controlSize(.regular)
-            .disabled(playback.item == nil)
 
             HStack(spacing: 8) {
-                Button {
+                MediaPlayerButton(title: "播放队列", symbol: "list.bullet", isEnabled: playback.item != nil) {
                     queueEntries = playback.upcomingItems()
                     showsQueue = true
-                } label: {
-                    Image(systemName: "list.bullet")
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("播放队列")
-                .disabled(playback.item == nil)
+                .frame(width: 44, height: 44)
 
-                Slider(value: Binding(
-                    get: { playback.volume ?? 0 },
-                    set: { value in playback.setVolume(value) }
-                ), in: 0...1)
-                .accessibilityLabel("音量")
-                .disabled(playback.volume == nil)
+                MediaPlayerVolumeSlider()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
 
                 VialAudioRoutePicker()
                     .frame(width: 44, height: 44)
@@ -746,19 +717,121 @@ private struct VialPlayerLayout {
     }
 }
 
-private struct VialAudioRoutePicker: UIViewRepresentable {
-    func makeUIView(context: Context) -> RouteButton {
-        let button = RouteButton(frame: .zero)
-        button.setImage(UIImage(systemName: "airplay.audio"), for: .normal)
-        button.accessibilityLabel = "音频输出"
-        button.isEnabled = NSClassFromString("MPMediaControls") != nil
-        button.addTarget(button, action: #selector(RouteButton.openRoutePicker), for: .touchUpInside)
+@MainActor
+private enum PlayerControlDiagnostics {
+    private static var constructed: [String: String] = [:]
+
+    static func record(_ requested: String, view: UIView?) {
+        constructed[requested] = view.map { "已构造 \(NSStringFromClass(type(of: $0)))" } ?? "构造失败"
+    }
+
+    static func report() -> String {
+        let classes = [
+            "MPButton", "MPRouteButton", "MPVolumeSlider", "MPMediaControls",
+            "NowPlayingTrackTitleStackView", "_TtC11MusicCoreUI10SliderView",
+            "_TtC5Music17PlayerTimeControl", "_TtC5Music25NowPlayingTransportButton",
+            "_TtC5Music23NowPlayingShuffleButton", "_TtC5Music22NowPlayingRepeatButton",
+            "_TtC5Music12VolumeSlider",
+        ]
+        return (["iOS \(UIDevice.current.systemVersion)"] + classes.map { name in
+            if let actual = constructed[name] { return "\(name): \(actual)" }
+            guard let type = NSClassFromString(name) else { return "\(name): 类不可解析" }
+            let image = class_getImageName(type).map {
+                URL(fileURLWithPath: String(cString: $0)).lastPathComponent
+            } ?? "镜像未知"
+            return "\(name): 可解析，未挂载（\(image)）"
+        }).joined(separator: "\n")
+    }
+}
+
+@MainActor
+private func makePrivateMediaView<T: UIView>(_ name: String, as _: T.Type) -> T? {
+    let selector = NSSelectorFromString("new")
+    guard let type = NSClassFromString(name) as? UIView.Type,
+          let method = class_getClassMethod(type, selector) else { return nil }
+    typealias Factory = @convention(c) (AnyObject, Selector) -> Unmanaged<AnyObject>?
+    let create = unsafeBitCast(method_getImplementation(method), to: Factory.self)
+    return create(type as AnyObject, selector)?.takeRetainedValue() as? T
+}
+
+private struct MediaPlayerButton: UIViewRepresentable {
+    let title: String
+    let symbol: String
+    let isEnabled: Bool
+    var isSelected = false
+    var value: String? = nil
+    let action: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIView {
+        let button = makePrivateMediaView("MPButton", as: UIButton.self)
+        PlayerControlDiagnostics.record("MPButton", view: button)
+        guard let button else { return UIView() }
+        button.addTarget(context.coordinator, action: #selector(Coordinator.activate), for: .touchUpInside)
         return button
     }
 
-    func updateUIView(_ view: RouteButton, context: Context) {}
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.action = action
+        guard let button = view as? UIButton else { return }
+        button.setImage(UIImage(systemName: symbol), for: .normal)
+        button.tintColor = isSelected ? .systemIndigo : .label
+        button.isEnabled = isEnabled
+        button.isSelected = isSelected
+        button.accessibilityLabel = title
+        button.accessibilityValue = value
+    }
 
-    final class RouteButton: UIButton {
+    final class Coordinator: NSObject {
+        var action: (() -> Void)?
+
+        @MainActor @objc func activate() { action?() }
+    }
+}
+
+private struct MediaPlayerVolumeSlider: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let slider = makePrivateMediaView("MPVolumeSlider", as: UISlider.self)
+        PlayerControlDiagnostics.record("MPVolumeSlider", view: slider)
+        guard let slider else { return UIView() }
+        slider.accessibilityLabel = "音量"
+        return slider
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {}
+}
+
+private struct VialAudioRoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> RouteHost {
+        let host = RouteHost(frame: .zero)
+        let button = makePrivateMediaView("MPRouteButton", as: UIControl.self)
+        PlayerControlDiagnostics.record("MPRouteButton", view: button)
+        guard let button else { return host }
+
+        let imageSelector = NSSelectorFromString("setAccessoryImage:")
+        guard let setImage = VialPlayback.privateMethod(button, imageSelector, returns: ["v"], argument: ["@"]),
+              let image = UIImage(systemName: "airplay.audio") else { return host }
+        typealias ImageSetter = @convention(c) (AnyObject, Selector, AnyObject) -> Void
+        unsafeBitCast(method_getImplementation(setImage), to: ImageSetter.self)(button, imageSelector, image)
+        button.accessibilityLabel = "音频输出"
+        button.accessibilityTraits.insert(.button)
+        button.isEnabled = NSClassFromString("MPMediaControls") != nil
+        button.addTarget(host, action: #selector(RouteHost.openRoutePicker), for: .touchUpInside)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(button)
+        NSLayoutConstraint.activate([
+            button.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            button.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            button.topAnchor.constraint(equalTo: host.topAnchor),
+            button.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+        ])
+        return host
+    }
+
+    func updateUIView(_ view: RouteHost, context: Context) {}
+
+    final class RouteHost: UIView {
         private var mediaControls: NSObject?
 
         @objc func openRoutePicker() {
@@ -780,8 +853,8 @@ private struct VialAudioRoutePicker: UIViewRepresentable {
             typealias SetSource = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
             typealias Present = @convention(c) (AnyObject, Selector) -> Void
             let assignSource = unsafeBitCast(method_getImplementation(setSource), to: SetSource.self)
-            // The picker retains its source view. Use the parent as the anchor and release it when the player leaves the window.
-            assignSource(mediaControls, sourceSelector, superview)
+            // The picker retains the control. Its target does not retain this host.
+            assignSource(mediaControls, sourceSelector, subviews.first)
             unsafeBitCast(method_getImplementation(present), to: Present.self)(mediaControls, presentSelector)
         }
 
@@ -1072,6 +1145,7 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
 }
 
 private struct VialDebugSettingsView: View {
+    @State private var playerControlReport: String?
     @State private var libraryAuthorization = MPMediaLibrary.authorizationStatus()
     private var miniArtwork = MiniPlayerArtworkSettings()
     private var grabberSettings = PlayerGrabberSettings()
@@ -1081,6 +1155,17 @@ private struct VialDebugSettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                Button("检查播放器控件", systemImage: "waveform") {
+                    playerControlReport = PlayerControlDiagnostics.report()
+                }
+                if let playerControlReport {
+                    Text(verbatim: playerControlReport)
+                        .font(.footnote.monospaced())
+                        .textSelection(.enabled)
+                }
+            }
+
             Section {
                 Button {
                     guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
