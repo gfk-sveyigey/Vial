@@ -205,7 +205,7 @@ private struct VialNavigationShell: View {
 private struct VialTabsView: View {
     let preferences: VialNavigationPreferences
     @Binding var selection: VialTab
-    @State private var playerSource: MiniPlayerContainer?
+    @State private var playerSource: UIView?
     @State private var miniArtworkSource: UIView?
     @State private var playback = VialPlayback()
     @AppStorage("debug.playerPreview") private var playerPreview = PlayerPreview.system
@@ -235,20 +235,6 @@ private struct VialTabsView: View {
             }
         }
         .tabViewBottomAccessory {
-            MiniPlayerHost(resolve: { playerSource = $0 }) {
-                miniPlayerBody
-            }
-            .frame(height: CGFloat(max(44, max(miniButtons.playSize, miniButtons.nextSize))))
-        }
-        .onAppear { playback.setPreview(playerPreview) }
-        .onChange(of: playerPreview) { _, mode in playback.setPreview(mode) }
-        .onReceive(playbackClock) { _ in playback.refresh() }
-        .onChange(of: preferences.visibleTabs) { _, tabs in
-            if !tabs.contains(selection) { selection = tabs.first ?? .search }
-        }
-    }
-
-    private var miniPlayerBody: some View {
             HStack(spacing: CGFloat(miniButtons.leading)) {
                 Button {
                     openPlayer()
@@ -283,6 +269,16 @@ private struct VialTabsView: View {
             .labelStyle(.iconOnly)
             .buttonStyle(.plain)
             .padding(.trailing, CGFloat(miniButtons.trailing))
+            .background {
+                PlayerSourceMarker { playerSource = $0 }
+            }
+        }
+        .onAppear { playback.setPreview(playerPreview) }
+        .onChange(of: playerPreview) { _, mode in playback.setPreview(mode) }
+        .onReceive(playbackClock) { _ in playback.refresh() }
+        .onChange(of: preferences.visibleTabs) { _, tabs in
+            if !tabs.contains(selection) { selection = tabs.first ?? .search }
+        }
     }
 
     private func openPlayer() {
@@ -1663,57 +1659,9 @@ private struct PlayerSourceMarker: UIViewRepresentable {
     func updateUIView(_ view: UIView, context: Context) {}
 }
 
-private struct MiniPlayerHost<Content: View>: UIViewControllerRepresentable {
-    let resolve: (MiniPlayerContainer) -> Void
-    @ViewBuilder let content: () -> Content
-
-    func makeUIViewController(context: Context) -> MiniPlayerHostController<Content> {
-        let controller = MiniPlayerHostController(content: content())
-        Task { @MainActor in resolve(controller.container) }
-        return controller
-    }
-
-    func updateUIViewController(_ controller: MiniPlayerHostController<Content>, context: Context) {
-        controller.host.rootView = content()
-    }
-}
-
-private final class MiniPlayerContainer: UIView {
-    weak var content: UIView?
-
-    func restoreContent() {
-        guard let content, content.superview !== self else { return }
-        addSubview(content)
-        content.frame = bounds
-        content.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        content.alpha = 1
-    }
-}
-
-private final class MiniPlayerHostController<Content: View>: UIViewController {
-    let host: UIHostingController<Content>
-    let container = MiniPlayerContainer()
-
-    init(content: Content) {
-        host = UIHostingController(rootView: content)
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override func loadView() {
-        view = container
-        addChild(host)
-        host.safeAreaRegions = []
-        host.view.backgroundColor = .clear
-        container.content = host.view
-        container.restoreContent()
-        host.didMove(toParent: self)
-    }
-}
 
 private final class PlayerPanelController: UIViewController, UIGestureRecognizerDelegate {
-    private weak var source: MiniPlayerContainer?
+    private weak var source: UIView?
     private weak var sourceArtwork: UIView?
     private let playback: VialPlayback
     private let panel = UIView()
@@ -1721,7 +1669,6 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     private let backdropImage = UIImageView()
     private let backdropShade = UIView()
     private let dimmingView = UIView()
-    private let miniPlayerOverlay = UIView()
     private static let backdropContext = CIContext()
     private weak var backdropArtwork: UIImage?
     private let artwork = UIView()
@@ -1737,7 +1684,7 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     private var lastLayoutSize: CGSize = .zero
     private var lastSafeAreaInsets: UIEdgeInsets = .zero
 
-    init(source: MiniPlayerContainer, sourceArtwork: UIView?, playback: VialPlayback) {
+    init(source: UIView, sourceArtwork: UIView?, playback: VialPlayback) {
         self.source = source
         self.sourceArtwork = sourceArtwork
         self.playback = playback
@@ -1767,10 +1714,6 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         dimmingView.isUserInteractionEnabled = false
         dimmingView.backgroundColor = UIColor.black.withAlphaComponent(0.12)
         view.addSubview(dimmingView)
-        miniPlayerOverlay.isUserInteractionEnabled = false
-        miniPlayerOverlay.accessibilityElementsHidden = true
-        miniPlayerOverlay.alpha = 0
-        view.addSubview(miniPlayerOverlay)
         view.addSubview(panel)
 
         artwork.clipsToBounds = true
@@ -1827,8 +1770,6 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
             setCollapsedAppearance()
             setBackdropFrame(target, radius: target.height / 2)
             dimmingView.alpha = 0
-            moveMiniPlayerAboveBackdrop(in: target)
-            miniPlayerOverlay.alpha = 1
         }
     }
 
@@ -1865,14 +1806,12 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
             self.movePanel(by: 0)
             self.backdropImage.alpha = 1
             self.dimmingView.alpha = 1
-            self.miniPlayerOverlay.alpha = 0
             self.content?.view.alpha = 1
             self.artwork.alpha = 1
             self.setArtworkScale(compact: compact, animated: false)
             self.artwork.layer.cornerRadius = self.expandedArtworkRadius
         }, completion: { [weak self] in
             guard let self else { return }
-            self.source?.restoreContent()
             self.panel.clipsToBounds = true
             self.setArtworkScale(compact: self.playback.hasTrack && !self.playback.isPlaying, animated: false)
         })
@@ -1889,10 +1828,6 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         prepareOpeningAppearance()
     }
 
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        source?.restoreContent()
-    }
 
     private var panelSafeArea: EdgeInsets {
         let insets = view.safeAreaInsets
@@ -2037,12 +1972,6 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         backdropShade.frame = backdropImage.bounds
     }
 
-    private func moveMiniPlayerAboveBackdrop(in frame: CGRect) {
-        guard !frame.isEmpty, let content = source?.content else { return }
-        miniPlayerOverlay.frame = frame
-        if content.superview !== miniPlayerOverlay { miniPlayerOverlay.addSubview(content) }
-        content.frame = miniPlayerOverlay.bounds
-    }
 
     private func animate(_ settings: PlayerTransitionSettings?,
                          _ changes: @escaping () -> Void,
@@ -2141,7 +2070,6 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         closing = true
         let settings = PlayerTransitionSettings(opening: false)
         let finish: () -> Void = { [weak self] in
-            self?.source?.restoreContent()
             self?.dismiss(animated: false)
         }
         switch settings.effect {
@@ -2177,14 +2105,12 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
             return
         }
         panel.clipsToBounds = false
-        moveMiniPlayerAboveBackdrop(in: target)
         animate(settings, {
             self.setBackdropFrame(target, radius: target.height / 2)
             self.backdropImage.alpha = 0
             self.setCollapsedAppearance()
             self.dimmingView.alpha = 0
         }, finalQuarter: {
-            self.miniPlayerOverlay.alpha = 1
             self.backdrop.alpha = 0
         }, momentumLayers: [backdrop.layer, artwork.layer], completion: finish)
     }
