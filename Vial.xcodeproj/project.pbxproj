@@ -10,6 +10,7 @@
 		A10000000000000000000016 /* Settings.bundle in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000017 /* Settings.bundle */; };
 		A10000000000000000000018 /* VialHeaderScrollView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000019 /* VialHeaderScrollView.swift */; };
 		A10000000000000000000020 /* VialHeaderSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000021 /* VialHeaderSettings.swift */; };
+		A10000000000000000000022 /* TransportArtwork in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000023 /* TransportArtwork */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -19,6 +20,7 @@
 		A10000000000000000000017 /* Settings.bundle */ = {isa = PBXFileReference; lastKnownFileType = wrapper.plug-in; path = Settings.bundle; sourceTree = "<group>"; };
 		A10000000000000000000019 /* VialHeaderScrollView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/VialHeaderScrollView.swift; sourceTree = "<group>"; };
 		A10000000000000000000021 /* VialHeaderSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/VialHeaderSettings.swift; sourceTree = "<group>"; };
+		A10000000000000000000023 /* TransportArtwork */ = {isa = PBXFileReference; lastKnownFileType = folder; path = TransportArtwork; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -42,6 +44,7 @@
 				A10000000000000000000002 /* VialApp.swift */,
 				A10000000000000000000019 /* VialHeaderScrollView.swift */,
 				A10000000000000000000021 /* VialHeaderSettings.swift */,
+				A10000000000000000000023 /* TransportArtwork */,
 			);
 			path = Vial;
 			sourceTree = "<group>";
@@ -93,7 +96,7 @@
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		A1000000000000000000000C /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000016 /* Settings.bundle in Resources */,); runOnlyForDeploymentPostprocessing = 0; };
+		A1000000000000000000000C /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000016 /* Settings.bundle in Resources */, A10000000000000000000022 /* TransportArtwork in Resources */,); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */

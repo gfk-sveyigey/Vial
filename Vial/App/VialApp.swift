@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import QuartzCore
 import Observation
 import MediaPlayer
 import Combine
@@ -250,10 +251,10 @@ private struct VialTabsView: View {
 
                 MediaPlayerButton(title: playback.isPlaying ? "暂停" : "播放",
                                   symbol: playback.isPlaying ? "pause.fill" : "play.fill",
-                                  isEnabled: playback.item != nil, action: { playback.toggle() })
+                                  isEnabled: playback.item != nil, transport: .playPause, action: { playback.toggle() })
                     .frame(width: 44, height: 44)
                 MediaPlayerButton(title: "下一首", symbol: "forward.fill",
-                                  isEnabled: playback.item != nil, action: { playback.next() })
+                                  isEnabled: playback.item != nil, transport: .skip, action: { playback.next() })
                     .frame(width: 44, height: 44)
             }
             .labelStyle(.iconOnly)
@@ -482,7 +483,6 @@ private struct VialPlayerView: View {
     let artworkHeight: CGFloat
     let updateArtwork: (UIImage?) -> Void
     @State private var seekPosition: Double?
-    @State private var isSeeking = false
     @State private var showsQueue = false
     @State private var queueEntries: [VialPlayback.QueueEntry]?
     private var grabberSettings = PlayerGrabberSettings()
@@ -506,9 +506,15 @@ private struct VialPlayerView: View {
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(playback.item?.title ?? "未在播放").font(.title2.bold()).lineLimit(1)
+                    Text(playback.item?.title ?? "未在播放")
+                        .font(.headline)
+                        .foregroundStyle(Color(uiColor: .label))
+                        .lineLimit(1)
                     if let artist = playback.item?.artist {
-                        Text(artist).foregroundStyle(.secondary).lineLimit(1)
+                        Text(artist)
+                            .font(.subheadline)
+                            .foregroundStyle(Color(uiColor: .secondaryLabel))
+                            .lineLimit(1)
                     }
                 }
                 .frame(maxWidth: layout.contentWidth, alignment: .leading)
@@ -575,20 +581,17 @@ private struct VialPlayerView: View {
 
     private var playbackDeck: some View {
         VStack(spacing: 10) {
-            Slider(value: Binding(
-                get: { min(playback.duration, seekPosition ?? playback.position) },
-                set: { value in
-                    if isSeeking { seekPosition = value } else { playback.seek(to: value) }
+            PlayerProgressTrack(
+                position: seekPosition ?? playback.position,
+                duration: playback.duration,
+                canSeek: playback.canSeek,
+                onScrub: { seekPosition = $0 },
+                onCommit: {
+                    playback.seek(to: $0)
+                    seekPosition = nil
                 }
-            ), in: 0...max(1, playback.duration), onEditingChanged: { editing in
-                isSeeking = editing
-                if !editing, let seekPosition {
-                    playback.seek(to: seekPosition)
-                    self.seekPosition = nil
-                }
-            })
-            .accessibilityLabel("播放进度")
-            .disabled(!playback.canSeek)
+            )
+            .accessibilityValue("\(timeLabel(seekPosition ?? playback.position)) / \(timeLabel(playback.duration))")
 
             HStack {
                 Text(timeLabel(seekPosition ?? playback.position))
@@ -603,14 +606,14 @@ private struct VialPlayerView: View {
                                   isSelected: playback.shuffles, action: { playback.toggleShuffle() })
                     .frame(width: 44, height: 44)
                 MediaPlayerButton(title: "上一首", symbol: "backward.end.fill",
-                                  isEnabled: playback.item != nil, action: { playback.previous() })
+                                  isEnabled: playback.item != nil, transport: .skip, action: { playback.previous() })
                     .frame(width: 44, height: 44)
                 MediaPlayerButton(title: playback.isPlaying ? "暂停" : "播放",
                                   symbol: playback.isPlaying ? "pause.fill" : "play.fill",
-                                  isEnabled: playback.item != nil, action: { playback.toggle() })
+                                  isEnabled: playback.item != nil, transport: .playPause, action: { playback.toggle() })
                     .frame(width: 44, height: 44)
                 MediaPlayerButton(title: "下一首", symbol: "forward.end.fill",
-                                  isEnabled: playback.item != nil, action: { playback.next() })
+                                  isEnabled: playback.item != nil, transport: .skip, action: { playback.next() })
                     .frame(width: 44, height: 44)
                 MediaPlayerButton(title: "循环播放", symbol: playback.repeatMode == .one ? "repeat.1" : "repeat",
                                   isEnabled: playback.item != nil,
@@ -753,9 +756,14 @@ private enum PlayerControlDiagnostics {
         constructed[requested] = view.map { "已构造 \(NSStringFromClass(type(of: $0)))" } ?? "构造失败"
     }
 
+    static func recordTransport(_ name: String, mounted: Bool) {
+        constructed[name] = mounted ? "已挂载 CAAR 并提交状态，待真机确认绘制" : "CAAR 不可用，使用静态图标"
+    }
+
     static func report() -> String {
         let classes = [
             "MPButton", "MPRouteButton", "MPVolumeSlider", "MPMediaControls",
+            "PlayPauseStop", "ForwardBackward",
             "_TtC11MediaCoreUI37NowPlayingCustomArtworkBackgroundView",
             "NowPlayingTrackTitleStackView", "_TtC11MusicCoreUI10SliderView",
             "_TtC5Music17PlayerTimeControl", "_TtC5Music25NowPlayingTransportButton",
@@ -783,12 +791,146 @@ private func makePrivateMediaView<T: UIView>(_ name: String, as _: T.Type) -> T?
     return create(type as AnyObject, selector)?.takeRetainedValue() as? T
 }
 
+private enum TransportArtwork: String {
+    case playPause = "PlayPauseStop"
+    case skip = "ForwardBackward"
+}
+
+/// The button retains a fresh package so each surface has independent layer state.
+@MainActor
+private final class TransportArtworkView: UIView {
+    private let package: NSObject
+    private let controller: NSObject
+    private let root: CALayer
+    private let nativeSize: CGSize
+    private let applyState: (NSObject, NSObject, CALayer, Double) -> Void
+    private let artwork: TransportArtwork
+    private var currentState: String?
+    private var skipIndex = 0
+
+    init?(_ artwork: TransportArtwork) {
+        let loadSelector = NSSelectorFromString("packageWithData:type:options:error:")
+        guard let url = Bundle.main.url(forResource: artwork.rawValue, withExtension: "caar",
+                                        subdirectory: "TransportArtwork"),
+              let data = try? Data(contentsOf: url),
+              let packageClass = NSClassFromString("CAPackage"),
+              let load = class_getClassMethod(packageClass, loadSelector),
+              method_getNumberOfArguments(load) == 6,
+              let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "kCAPackageTypeArchive"),
+              let archiveType = symbol.assumingMemoryBound(to: Optional<Unmanaged<NSString>>.self)
+                .pointee?.takeUnretainedValue() else { return nil }
+        typealias Load = @convention(c) (AnyObject, Selector, NSData, NSString, AnyObject?,
+                                         AutoreleasingUnsafeMutablePointer<NSError?>?) -> Unmanaged<NSObject>?
+        let loadPackage = unsafeBitCast(method_getImplementation(load), to: Load.self)
+        guard let package = loadPackage(packageClass as AnyObject, loadSelector, data as NSData,
+                                        archiveType, nil, nil)?.takeUnretainedValue(),
+              package.responds(to: NSSelectorFromString("rootLayer")),
+              let root = package.perform(NSSelectorFromString("rootLayer"))?.takeUnretainedValue() as? CALayer,
+              root.bounds.width > 0, root.bounds.height > 0,
+              let stateClass = NSClassFromString("CAStateController") else { return nil }
+
+        let update = NSSelectorFromString("setState:ofLayer:transitionSpeed:")
+        guard let method = class_getInstanceMethod(stateClass, update),
+              method_getNumberOfArguments(method) == 5,
+              let speedType = method_copyArgumentType(method, 4) else { return nil }
+        defer { free(speedType) }
+        let applyState: (NSObject, NSObject, CALayer, Double) -> Void
+        switch String(cString: speedType) {
+        case "f":
+            typealias Apply = @convention(c) (NSObject, Selector, NSObject, CALayer, Float) -> Void
+            let apply = unsafeBitCast(method_getImplementation(method), to: Apply.self)
+            applyState = { apply($0, update, $1, $2, Float($3)) }
+        case "d":
+            typealias Apply = @convention(c) (NSObject, Selector, NSObject, CALayer, Double) -> Void
+            let apply = unsafeBitCast(method_getImplementation(method), to: Apply.self)
+            applyState = { apply($0, update, $1, $2, $3) }
+        default: return nil
+        }
+
+        let alloc = NSSelectorFromString("alloc")
+        let initialize = NSSelectorFromString("initWithLayer:")
+        guard let allocator = class_getClassMethod(stateClass, alloc),
+              let initializer = class_getInstanceMethod(stateClass, initialize),
+              method_getNumberOfArguments(initializer) == 3 else { return nil }
+        typealias Allocate = @convention(c) (AnyObject, Selector) -> Unmanaged<NSObject>?
+        typealias Initialize = @convention(c) (UnsafeMutableRawPointer, Selector, CALayer) -> Unmanaged<NSObject>?
+        let allocate = unsafeBitCast(method_getImplementation(allocator), to: Allocate.self)
+        let initializeState = unsafeBitCast(method_getImplementation(initializer), to: Initialize.self)
+        guard let allocated = allocate(stateClass as AnyObject, alloc),
+              let controller = initializeState(allocated.toOpaque(), initialize, root)?.takeRetainedValue()
+        else { return nil }
+
+        self.artwork = artwork
+        self.package = package
+        self.root = root
+        self.nativeSize = root.bounds.size
+        self.controller = controller
+        self.applyState = applyState
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        layer.addSublayer(root)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let scale = min(bounds.width / nativeSize.width, bounds.height / nativeSize.height)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        root.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        root.setAffineTransform(CGAffineTransform(scaleX: scale, y: scale))
+        CATransaction.commit()
+    }
+
+    func update(symbol: String) -> Bool {
+        switch artwork {
+        case .playPause:
+            return setState(symbol == "pause.fill" ? "pause" : "play", animated: currentState != nil)
+        case .skip:
+            transform = CGAffineTransform(scaleX: symbol.hasPrefix("backward") ? -1 : 1, y: 1)
+            return currentState != nil || setState("State 1", animated: false)
+        }
+    }
+
+    func didActivate() {
+        guard artwork == .skip, !UIAccessibility.isReduceMotionEnabled else { return }
+        skipIndex = (skipIndex + 1) % 4
+        _ = setState("State \(skipIndex + 1)", animated: true)
+    }
+
+    private func setState(_ name: String, animated: Bool) -> Bool {
+        if currentState == name { return true }
+        let lookup = NSSelectorFromString("stateWithName:")
+        guard root.responds(to: lookup),
+              let state = root.perform(lookup, with: name as NSString)?.takeUnretainedValue() as? NSObject
+        else { return false }
+        let animate = animated && !UIAccessibility.isReduceMotionEnabled
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animate)
+        applyState(controller, state, root, animate ? 1 : 0)
+        if !animate {
+            removeAnimations(from: root)
+        }
+        CATransaction.commit()
+        currentState = name
+        return true
+    }
+
+    private func removeAnimations(from layer: CALayer) {
+        layer.removeAllAnimations()
+        for child in layer.sublayers ?? [] { removeAnimations(from: child) }
+    }
+}
+
 private struct MediaPlayerButton: UIViewRepresentable {
     let title: String
     let symbol: String
     let isEnabled: Bool
     var isSelected = false
     var value: String? = nil
+    var transport: TransportArtwork? = nil
     let action: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -798,13 +940,35 @@ private struct MediaPlayerButton: UIViewRepresentable {
         PlayerControlDiagnostics.record("MPButton", view: button)
         guard let button else { return UIView() }
         button.addTarget(context.coordinator, action: #selector(Coordinator.activate), for: .touchUpInside)
+        if let transport {
+            let animation = TransportArtworkView(transport)
+            PlayerControlDiagnostics.record(transport.rawValue, view: animation)
+            if let animation {
+                animation.translatesAutoresizingMaskIntoConstraints = false
+                button.addSubview(animation)
+                NSLayoutConstraint.activate([
+                    animation.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+                    animation.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+                    animation.widthAnchor.constraint(equalTo: button.widthAnchor),
+                    animation.heightAnchor.constraint(equalTo: button.heightAnchor),
+                ])
+                context.coordinator.transport = animation
+            }
+        }
         return button
     }
 
     func updateUIView(_ view: UIView, context: Context) {
         context.coordinator.action = action
         guard let button = view as? UIButton else { return }
-        button.setImage(UIImage(systemName: symbol), for: .normal)
+        let animation = context.coordinator.transport
+        let mounted = animation?.update(symbol: symbol) == true
+        animation?.isHidden = !mounted
+        animation?.alpha = isEnabled ? 1 : 0.35
+        if let transport {
+            PlayerControlDiagnostics.recordTransport(transport.rawValue, mounted: mounted)
+        }
+        button.setImage(mounted ? nil : UIImage(systemName: symbol), for: .normal)
         button.tintColor = isSelected ? .systemIndigo : .label
         button.isEnabled = isEnabled
         button.isSelected = isSelected
@@ -814,8 +978,58 @@ private struct MediaPlayerButton: UIViewRepresentable {
 
     final class Coordinator: NSObject {
         var action: (() -> Void)?
+        weak var transport: TransportArtworkView?
 
-        @MainActor @objc func activate() { action?() }
+        @MainActor @objc func activate() {
+            if transport?.isHidden == false { transport?.didActivate() }
+            action?()
+        }
+    }
+}
+
+private struct PlayerProgressTrack: View {
+    let position: Double
+    let duration: Double
+    let canSeek: Bool
+    let onScrub: (Double) -> Void
+    let onCommit: (Double) -> Void
+    @Environment(\.layoutDirection) private var layoutDirection
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let fraction = duration > 0 ? min(1, max(0, position / duration)) : 0
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color(uiColor: .secondarySystemFill))
+                Capsule().fill(Color(uiColor: .label))
+                    .frame(width: width * CGFloat(fraction))
+            }
+            .frame(height: 7)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { if canSeek { onScrub(time(at: $0.location.x, width: width)) } }
+                .onEnded { if canSeek { onCommit(time(at: $0.location.x, width: width)) } })
+        }
+        .frame(height: 44)
+        .disabled(!canSeek)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("播放进度")
+        .accessibilityAdjustableAction { direction in
+            guard canSeek else { return }
+            let step = min(10, duration)
+            switch direction {
+            case .increment: onCommit(min(duration, position + step))
+            case .decrement: onCommit(max(0, position - step))
+            @unknown default: break
+            }
+        }
+    }
+
+    private func time(at x: CGFloat, width: CGFloat) -> Double {
+        guard width > 0 else { return 0 }
+        let fraction = min(1, max(0, x / width))
+        return duration * Double(layoutDirection == .rightToLeft ? 1 - fraction : fraction)
     }
 }
 
@@ -824,6 +1038,9 @@ private struct MediaPlayerVolumeSlider: UIViewRepresentable {
         let slider = makePrivateMediaView("MPVolumeSlider", as: UISlider.self)
         PlayerControlDiagnostics.record("MPVolumeSlider", view: slider)
         guard let slider else { return UIView() }
+        let configuration = UIImage.SymbolConfiguration(pointSize: 14)
+        slider.minimumValueImage = UIImage(systemName: "speaker.fill", withConfiguration: configuration)
+        slider.maximumValueImage = UIImage(systemName: "speaker.3.fill", withConfiguration: configuration)
         slider.accessibilityLabel = "音量"
         return slider
     }
@@ -903,6 +1120,7 @@ private struct VialAudioRoutePicker: UIViewRepresentable {
 @MainActor
 private enum PlayerArtworkStyle {
     static let symbolScale: CGFloat = 0.46
+    static let symbolWeight = UIImage.SymbolWeight(rawValue: 3) ?? .light
 
     static func placeholderSymbol() -> UIImage? {
         let selector = NSSelectorFromString("_systemImageNamed:")
@@ -931,7 +1149,7 @@ private struct PlayerArtworkPlaceholder: View {
                 Color(uiColor: .secondarySystemFill)
                 if let symbol = PlayerArtworkStyle.placeholderSymbol() {
                     let configuration = UIImage.SymbolConfiguration(
-                        pointSize: max(1, side * PlayerArtworkStyle.symbolScale), weight: .medium
+                        pointSize: max(1, side * PlayerArtworkStyle.symbolScale), weight: PlayerArtworkStyle.symbolWeight
                     )
                     Image(uiImage: symbol.applyingSymbolConfiguration(configuration) ?? symbol)
                         .renderingMode(.template)
@@ -1121,7 +1339,7 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         } else {
             let pointSize = side * PlayerArtworkStyle.symbolScale
             symbol.preferredSymbolConfiguration = UIImage.SymbolConfiguration(
-                pointSize: max(1, pointSize), weight: .medium
+                pointSize: max(1, pointSize), weight: PlayerArtworkStyle.symbolWeight
             )
             let size = symbol.sizeThatFits(artwork.bounds.size)
             symbol.frame = CGRect(x: (side - size.width) / 2, y: (side - size.height) / 2,
