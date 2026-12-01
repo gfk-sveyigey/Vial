@@ -635,6 +635,7 @@ private struct VialPlayerView: View {
     let artworkHeight: CGFloat
     let updateArtwork: (UIImage?) -> Void
     let updateArtworkScale: (Bool, Bool) -> Void
+    let updateQueueVisibility: (Bool) -> Void
     @State private var seekPosition: Double?
     @State private var showsQueue = false
     @State private var queueEntries: [VialPlayback.QueueEntry]?
@@ -644,12 +645,14 @@ private struct VialPlayerView: View {
 
     init(playback: VialPlayback, dismiss: @escaping () -> Void, artworkHeight: CGFloat,
          updateArtwork: @escaping (UIImage?) -> Void,
-         updateArtworkScale: @escaping (Bool, Bool) -> Void, panelSafeArea: EdgeInsets) {
+         updateArtworkScale: @escaping (Bool, Bool) -> Void,
+         updateQueueVisibility: @escaping (Bool) -> Void, panelSafeArea: EdgeInsets) {
         self.playback = playback
         self.dismiss = dismiss
         self.artworkHeight = artworkHeight
         self.updateArtwork = updateArtwork
         self.updateArtworkScale = updateArtworkScale
+        self.updateQueueVisibility = updateQueueVisibility
         self.panelSafeArea = panelSafeArea
     }
 
@@ -660,8 +663,13 @@ private struct VialPlayerView: View {
                 safeArea: panelSafeArea
             )
             VStack(spacing: layout.sectionSpacing) {
-                Color.clear.frame(height: artworkHeight)
-                    .accessibilityHidden(true)
+                if !showsQueue {
+                    Color.clear.frame(height: artworkHeight)
+                        .accessibilityHidden(true)
+                } else {
+                    Color.clear.frame(height: 44)
+                        .accessibilityHidden(true)
+                }
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(playback.title ?? "未在播放")
@@ -677,7 +685,12 @@ private struct VialPlayerView: View {
                 }
                 .frame(maxWidth: layout.contentWidth, alignment: .leading)
                 .padding(.horizontal, layout.horizontalPadding)
-                playbackDeck
+                if showsQueue {
+                    queueContent
+                        .frame(maxWidth: layout.contentWidth)
+                        .padding(.horizontal, layout.horizontalPadding)
+                }
+                playbackDeck(compact: layout.isCompact || showsQueue)
                     .frame(maxWidth: layout.contentWidth)
                     .padding(.horizontal, layout.horizontalPadding)
             }
@@ -701,8 +714,8 @@ private struct VialPlayerView: View {
                 seekPosition = nil
                 if showsQueue { queueEntries = playback.upcomingItems() }
             }
-            .sheet(isPresented: $showsQueue) {
-                queueSheet
+            .onChange(of: showsQueue) { _, visible in
+                updateQueueVisibility(visible)
             }
     }
 
@@ -741,8 +754,8 @@ private struct VialPlayerView: View {
         .accessibilityHidden(true)
     }
 
-    private var playbackDeck: some View {
-        VStack(spacing: 6) {
+    private func playbackDeck(compact: Bool) -> some View {
+        VStack(spacing: compact ? 6 : 12) {
             PlayerProgressTrack(
                 position: seekPosition ?? playback.position,
                 duration: playback.duration,
@@ -785,7 +798,7 @@ private struct VialPlayerView: View {
                                   action: { playback.cycleRepeat() })
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, compact ? 4 : 10)
 
             MediaPlayerVolumeSlider()
                 .frame(maxWidth: .infinity)
@@ -796,9 +809,12 @@ private struct VialPlayerView: View {
                 VialAudioRoutePicker()
                     .frame(width: 44, height: 44)
                 Spacer()
-                MediaPlayerButton(title: "播放队列", symbol: "list.bullet", isEnabled: playback.hasTrack) {
-                    queueEntries = playback.upcomingItems()
-                    showsQueue = true
+                MediaPlayerButton(title: "播放队列", symbol: "list.bullet", isEnabled: playback.hasTrack || showsQueue,
+                                  isSelected: showsQueue) {
+                    if !showsQueue { queueEntries = playback.upcomingItems() }
+                    withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .easeInOut(duration: 0.25)) {
+                        showsQueue.toggle()
+                    }
                 }
                 .frame(width: 44, height: 44)
 
@@ -807,36 +823,31 @@ private struct VialPlayerView: View {
         }
     }
 
-    private var queueSheet: some View {
-        NavigationStack {
-            Group {
-                if let queueEntries {
-                    if queueEntries.isEmpty {
-                        ContentUnavailableView("没有后续曲目", systemImage: "list.bullet")
-                    } else {
-                        List(queueEntries) { entry in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(entry.title)
+    private var queueContent: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("接下来播放").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if let queueEntries, !queueEntries.isEmpty {
+                        ForEach(queueEntries) { entry in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(entry.title).lineLimit(1)
                                 if let artist = entry.artist {
-                                    Text(artist)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                    Text(artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                                 }
                             }
+                            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                            Divider()
                         }
+                    } else {
+                        Text(queueEntries == nil ? "暂时无法读取队列" : "没有后续曲目")
+                            .foregroundStyle(.secondary)
                     }
-                } else {
-                    ContentUnavailableView("暂时无法读取队列", systemImage: "list.bullet")
-                }
-            }
-            .navigationTitle("接下来播放")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { showsQueue = false }
                 }
             }
         }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .transition(.opacity)
     }
 
     private func timeLabel(_ time: Double) -> String {
@@ -1578,6 +1589,7 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     private weak var sourceArtwork: UIView?
     private let playback: VialPlayback
     private let panel = UIView()
+    private let transitionSurface = UIView()
     private let artwork = UIView()
     private let symbol = UIImageView()
     private var showsArtworkImage = false
@@ -1608,6 +1620,11 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         panel.backgroundColor = .systemBackground
         panel.clipsToBounds = true
         panel.layer.cornerCurve = .continuous
+        transitionSurface.isUserInteractionEnabled = false
+        transitionSurface.backgroundColor = .systemBackground
+        transitionSurface.layer.cornerCurve = .continuous
+        transitionSurface.alpha = 0
+        view.addSubview(transitionSurface)
         view.addSubview(panel)
 
         artwork.clipsToBounds = true
@@ -1649,16 +1666,22 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         let offset = collapsedOffset
         let compact = playback.hasTrack && !playback.isPlaying
         panel.clipsToBounds = false
+        transitionSurface.frame = miniPlayerFrame
+        transitionSurface.layer.cornerRadius = miniPlayerFrame.height / 2
+        transitionSurface.alpha = 1
         setCollapsedAppearance(offset: offset)
         animate({
+            self.transitionSurface.frame = self.view.bounds
+            self.transitionSurface.layer.cornerRadius = 0
             self.movePanel(by: 0)
-            self.panel.backgroundColor = .systemBackground
             self.content?.view.alpha = 1
             self.artwork.alpha = 1
             self.setArtworkScale(compact: compact, animated: false)
             self.artwork.layer.cornerRadius = self.expandedArtworkRadius
         }, completion: { [weak self] in
             guard let self else { return }
+            self.panel.backgroundColor = .systemBackground
+            self.transitionSurface.alpha = 0
             self.panel.clipsToBounds = true
             self.setArtworkScale(compact: self.playback.hasTrack && !self.playback.isPlaying, animated: false)
         })
@@ -1693,6 +1716,9 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
             updateArtwork: { [weak self] artwork in self?.setArtwork(artwork) },
             updateArtworkScale: { [weak self] compact, animated in
                 self?.setArtworkScale(compact: compact, animated: animated)
+            },
+            updateQueueVisibility: { [weak self] visible in
+                self?.artwork.isHidden = visible
             },
             panelSafeArea: panelSafeArea
         )
@@ -1760,6 +1786,11 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         return max(0, view.convert(source.bounds, from: source).minY)
     }
 
+    private var miniPlayerFrame: CGRect {
+        guard let source, source.window != nil else { return .zero }
+        return view.convert(source.bounds, from: source)
+    }
+
     private func setCollapsedAppearance(offset: CGFloat) {
         movePanel(by: offset)
         content?.view.alpha = 0
@@ -1803,7 +1834,8 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard animator == nil, !closing, let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
         let velocity = pan.velocity(in: view)
-        return velocity.y > abs(velocity.x) && pan.location(in: panel).y < artwork.frame.maxY
+        let dragLimit = artwork.isHidden ? view.safeAreaInsets.top + 44 : artwork.frame.maxY
+        return velocity.y > abs(velocity.x) && pan.location(in: panel).y < dragLimit
     }
 
     @objc private func drag(_ pan: UIPanGestureRecognizer) {
@@ -1839,7 +1871,13 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         closing = true
         let offset = collapsedOffset
         panel.clipsToBounds = false
+        transitionSurface.frame = panel.frame
+        transitionSurface.layer.cornerRadius = panel.layer.cornerRadius
+        transitionSurface.alpha = 1
+        panel.backgroundColor = .clear
         animate({
+            self.transitionSurface.frame = self.miniPlayerFrame
+            self.transitionSurface.layer.cornerRadius = self.miniPlayerFrame.height / 2
             self.setCollapsedAppearance(offset: offset)
         }, completion: { [weak self] in
             self?.dismiss(animated: false)
