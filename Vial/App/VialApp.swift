@@ -207,10 +207,9 @@ private struct VialTabsView: View {
     @State private var playerSource: UIView?
     @State private var miniArtworkSource: UIView?
     @State private var playback = VialPlayback()
-    @State private var openedFromUpSwipe = false
     @AppStorage("debug.playerPreview") private var playerPreview = PlayerPreview.system
     private let playbackClock = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
-    private var miniArtwork = MiniPlayerArtworkSettings()
+    private var miniButtons = MiniPlayerButtonSettings()
 
     init(preferences: VialNavigationPreferences, selection: Binding<VialTab>) {
         self.preferences = preferences
@@ -235,60 +234,43 @@ private struct VialTabsView: View {
             }
         }
         .tabViewBottomAccessory {
-            HStack(spacing: 8) {
+            HStack(spacing: CGFloat(miniButtons.leading)) {
                 Button {
                     openPlayer()
                 } label: {
                     HStack(alignment: .center, spacing: 0) {
-                        PlayerArtworkPlaceholder(side: CGFloat(miniArtwork.side), image: playback.artwork)
-                        .background { PlayerSourceMarker { miniArtworkSource = $0 } }
-                        .accessibilityHidden(true)
-                        .padding(.leading, CGFloat(miniArtwork.leading))
-                        .padding(.trailing, CGFloat(miniArtwork.trailing))
-                        MiniPlayerTitle(playback: playback, host: playerSource)
+                        PlayerArtworkPlaceholder(side: 30, image: playback.artwork)
+                            .background { PlayerSourceMarker { miniArtworkSource = $0 } }
+                            .accessibilityHidden(true)
+                            .padding(.leading, 16)
+                            .padding(.trailing, 8)
+                        MiniPlayerTitle(playback: playback)
                     }
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .accessibilityHint("打开全屏播放器")
-                .contextMenu {
-                    Button(playback.isPlaying ? "暂停" : "播放",
-                           systemImage: playback.isPlaying ? "pause.fill" : "play.fill") {
-                        playback.toggle()
-                    }
-                    Button("下一首", systemImage: "forward.end.fill") { playback.next() }
-                } preview: {
-                    PlayerContextMenuPreview(title: playback.title, artist: playback.artist,
-                                             artwork: playback.artwork)
-                }
 
-                MediaPlayerButton(title: playback.isPlaying ? "暂停" : "播放",
-                                  symbol: playback.isPlaying ? "pause.fill" : "play.fill",
-                                  isEnabled: playback.hasTrack, transport: .playPause, symbolSize: 22, action: { playback.toggle() })
-                    .frame(width: 44, height: 44)
-                MediaPlayerButton(title: "下一首", symbol: "forward.fill",
-                                  isEnabled: playback.hasTrack, transport: .skip, symbolSize: 21, action: { playback.next() })
-                    .frame(width: 44, height: 44)
+                HStack(spacing: CGFloat(miniButtons.spacing)) {
+                    MediaPlayerButton(title: playback.isPlaying ? "暂停" : "播放",
+                                      symbol: playback.isPlaying ? "pause.fill" : "play.fill",
+                                      isEnabled: playback.hasTrack, transport: .playPause,
+                                      symbolSize: CGFloat(min(miniButtons.playIcon, miniButtons.playSize)),
+                                      action: { playback.toggle() })
+                        .frame(width: CGFloat(miniButtons.playSize), height: CGFloat(miniButtons.playSize))
+                    MediaPlayerButton(title: "下一首", symbol: "forward.fill",
+                                      isEnabled: playback.hasTrack, transport: .skip,
+                                      symbolSize: CGFloat(min(miniButtons.nextIcon, miniButtons.nextSize)),
+                                      action: { playback.next() })
+                        .frame(width: CGFloat(miniButtons.nextSize), height: CGFloat(miniButtons.nextSize))
+                }
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.plain)
-            .padding(.trailing, 12)
+            .padding(.trailing, CGFloat(miniButtons.trailing))
             .background {
                 PlayerSourceMarker { playerSource = $0 }
             }
-            // The original accessory has a dedicated upward pan which begins
-            // presentation as soon as the motion is recognizably vertical.
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 4)
-                    .onChanged { value in
-                        let dx = value.translation.width
-                        let dy = value.translation.height
-                        guard !openedFromUpSwipe, dy < 0, abs(dy) > abs(dx) else { return }
-                        openedFromUpSwipe = true
-                        openPlayer()
-                    }
-                    .onEnded { _ in openedFromUpSwipe = false }
-            )
         }
         .onAppear { playback.setPreview(playerPreview) }
         .onChange(of: playerPreview) { _, mode in playback.setPreview(mode) }
@@ -312,267 +294,122 @@ private struct VialTabsView: View {
     }
 }
 
-private struct MiniPlayerTitle: UIViewRepresentable {
+private struct MiniPlayerTitle: View {
     let playback: VialPlayback
-    let host: UIView?
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    func makeUIView(context: Context) -> MiniPlayerGlissTitleView {
-        MiniPlayerGlissTitleView()
-    }
-
-    func updateUIView(_ view: MiniPlayerGlissTitleView, context: Context) {
-        view.reduceMotion = reduceMotion
-        view.host = host
-        view.hasTrack = playback.hasTrack
-        view.setContent(.init(id: playback.trackID,
-                              title: playback.title ?? "未在播放",
-                              subtitle: playback.artist))
-        view.previewContent = { direction in playback.previewTrack(direction: direction) }
-        view.commit = { direction in
-            if direction < 0 { playback.next() } else { playback.previous() }
-        }
-    }
-}
-
-private struct MiniPlayerTextContent: Equatable {
-    var id: UInt64?
-    var title: String
-    var subtitle: String?
-}
-
-/// A compact counterpart to Music's Gliss coordinated title stack. The pan is
-/// interactive: both outgoing and incoming title/subtitle labels are rendered
-/// throughout the drag, using normalized host-width progress and a rubber band
-/// beyond one full width. It deliberately does not use predicted translation.
-private final class MiniPlayerGlissTitleView: UIView, UIGestureRecognizerDelegate {
-    private let outgoing = UIStackView()
-    private let incoming = UIStackView()
-    private let outgoingTitle = UILabel()
-    private let outgoingSubtitle = UILabel()
-    private let incomingTitle = UILabel()
-    private let incomingSubtitle = UILabel()
-    private var current = MiniPlayerTextContent(id: nil, title: "未在播放", subtitle: nil)
-    private var latestDuringSettle: MiniPlayerTextContent?
-    private var transitionDirection = 0 // -1: physical left/next, +1: right/previous
-    private var progress: CGFloat = 0
-    private var isSettling = false
-    private var animator: UIViewPropertyAnimator?
-    weak var host: UIView?
-    var hasTrack = false
-    var reduceMotion = false
-    var previewContent: ((Int) -> MiniPlayerTextContent?)?
-    var commit: ((Int) -> Void)?
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = true
-        clipsToBounds = true
-        backgroundColor = .clear
-        for stack in [outgoing, incoming] {
-            stack.axis = .vertical
-            stack.alignment = .fill
-            stack.distribution = .fill
-            stack.spacing = 0
-            stack.isUserInteractionEnabled = false
-            addSubview(stack)
-        }
-        configure(title: outgoingTitle, subtitle: outgoingSubtitle)
-        configure(title: incomingTitle, subtitle: incomingSubtitle)
-        outgoing.addArrangedSubview(outgoingTitle)
-        outgoing.addArrangedSubview(outgoingSubtitle)
-        incoming.addArrangedSubview(incomingTitle)
-        incoming.addArrangedSubview(incomingSubtitle)
-        apply(current, title: outgoingTitle, subtitle: outgoingSubtitle)
-        incoming.isHidden = true
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
-        pan.delegate = self
-        pan.minimumNumberOfTouches = 1
-        pan.maximumNumberOfTouches = 1
-        addGestureRecognizer(pan)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    private func configure(title: UILabel, subtitle: UILabel) {
-        title.font = .systemFont(ofSize: 14, weight: .medium)
-        title.textColor = .label
-        title.lineBreakMode = .byTruncatingTail
-        title.numberOfLines = 1
-        subtitle.font = .systemFont(ofSize: 12, weight: .regular)
-        subtitle.textColor = .secondaryLabel
-        subtitle.lineBreakMode = .byTruncatingTail
-        subtitle.numberOfLines = 1
-    }
-
-    func setContent(_ content: MiniPlayerTextContent) {
-        if transitionDirection != 0 || isSettling {
-            latestDuringSettle = content
-            return
-        }
-        guard content != current else { return }
-        current = content
-        apply(content, title: outgoingTitle, subtitle: outgoingSubtitle)
-        setNeedsLayout()
-    }
-
-    private func apply(_ content: MiniPlayerTextContent, title: UILabel, subtitle: UILabel) {
-        title.text = content.title
-        subtitle.text = content.subtitle
-        subtitle.isHidden = content.subtitle?.isEmpty != false
-        if title === outgoingTitle {
-            accessibilityLabel = [content.title, content.subtitle].compactMap { $0 }.joined(separator: ", ")
-        }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let width = bounds.width
-        let height = bounds.height
-        func place(_ stack: UIStackView, x: CGFloat) {
-            stack.frame = CGRect(x: x, y: 0, width: width, height: height)
-            stack.layoutIfNeeded()
-        }
-        guard transitionDirection != 0 else {
-            place(outgoing, x: 0)
-            outgoing.alpha = 1
-            incoming.alpha = 0
-            return
-        }
-        let amount = min(1, max(0, progress))
-        let sign = CGFloat(transitionDirection)
-        place(outgoing, x: sign * progress * width)
-        place(incoming, x: -sign * (1 - progress) * width)
-        outgoing.alpha = 1 - amount
-        incoming.alpha = amount
-    }
-
-    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard hasTrack, !isSettling,
-              let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
-        let velocity = pan.velocity(in: self)
-        return abs(velocity.x) > abs(velocity.y)
-    }
-
-    @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
-        let width = max(1, host?.bounds.width ?? bounds.width)
-        switch pan.state {
-        case .began:
-            animator?.stopAnimation(true)
-            animator = nil
-            isSettling = false
-            latestDuringSettle = nil
-            transitionDirection = pan.velocity(in: self).x < 0 ? -1 : 1
-            let candidate = previewContent?(transitionDirection)
-            if let candidate { apply(candidate, title: incomingTitle, subtitle: incomingSubtitle) }
-            incoming.isHidden = candidate == nil
-            progress = 0
-            setNeedsLayout()
-        case .changed:
-            guard transitionDirection != 0 else { return }
-            let dx = pan.translation(in: self).x
-            let rawProgress = max(0, dx * CGFloat(transitionDirection)) / width
-            progress = rawProgress <= 1 ? rawProgress : 1 + (rawProgress - 1) * 0.2
-            setNeedsLayout()
-        case .ended:
-            guard transitionDirection != 0 else { return }
-            let dx = pan.translation(in: self).x
-            let vx = pan.velocity(in: self).x
-            let rawProgress = max(0, dx * CGFloat(transitionDirection)) / width
-            progress = rawProgress <= 1 ? rawProgress : 1 + (rawProgress - 1) * 0.2
-            let speedCommit = abs(vx) / width >= 0.5
-            let distanceCommit = progress >= 0.5
-            let endedSign = abs(vx) > 1 ? (vx < 0 ? -1 : 1) : (dx < 0 ? -1 : 1)
-            let opposite = (dx != 0 && (dx < 0 ? -1 : 1) != transitionDirection) ||
-                           (abs(vx) > 1 && endedSign != transitionDirection)
-            settle(commit: !opposite && (speedCommit || distanceCommit), velocity: vx, width: width)
-        case .cancelled, .failed:
-            settle(commit: false, velocity: 0, width: width)
-        default:
-            break
-        }
-    }
-
-    private func settle(commit shouldCommit: Bool, velocity: CGFloat, width: CGFloat) {
-        guard transitionDirection != 0 else { return }
-        setNeedsLayout()
-        layoutIfNeeded()
-        isSettling = true
-        if shouldCommit {
-            commit?(transitionDirection)
-        }
-        let destination: CGFloat = shouldCommit ? 1 : 0
-        let normalizedVelocity = CGFloat(transitionDirection) * velocity / width
-        if reduceMotion {
-            UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
-                self.progress = destination
-                self.setNeedsLayout()
-                self.layoutIfNeeded()
-            } completion: { [weak self] _ in self?.finishSettle() }
-            return
-        }
-        let distance = destination - progress
-        let initial = abs(distance) > 0.001 ? normalizedVelocity / distance : 0
-        let timing = UISpringTimingParameters(dampingRatio: 0.8,
-                                              initialVelocity: CGVector(dx: initial, dy: 0))
-        let settleAnimator = UIViewPropertyAnimator(duration: 0, timingParameters: timing)
-        settleAnimator.addAnimations {
-            self.progress = destination
-            self.setNeedsLayout()
-            self.layoutIfNeeded()
-        }
-        settleAnimator.addCompletion { [weak self] _ in self?.finishSettle() }
-        animator = settleAnimator
-        settleAnimator.startAnimation()
-    }
-
-    private func finishSettle() {
-        animator = nil
-        current = latestDuringSettle ?? current
-        apply(current, title: outgoingTitle, subtitle: outgoingSubtitle)
-        transitionDirection = 0
-        progress = 0
-        isSettling = false
-        latestDuringSettle = nil
-        incoming.alpha = 0
-        incoming.isHidden = true
-        setNeedsLayout()
-        layoutIfNeeded()
-    }
-}
-
-private struct PlayerContextMenuPreview: View {
-    let title: String?
-    let artist: String?
-    let artwork: UIImage?
+    @GestureState private var dragOffset: CGFloat = 0
+    @State private var insertionEdge: Edge = .trailing
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            PlayerArtworkPlaceholder(side: 250, image: artwork)
-                .clipShape(.rect(cornerRadius: 12))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title ?? "未在播放").font(.headline).lineLimit(1)
-                if let artist { Text(artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
-            }
-        }
-        .padding(16)
-        .frame(width: 282, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 18))
+        Text(playback.title ?? "未在播放")
+            .font(.system(size: 14, weight: .medium))
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .id(playback.trackID)
+            .transition(reduceMotion ? .identity : .push(from: insertionEdge))
+            .offset(x: reduceMotion ? 0 : dragOffset)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .clipped()
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 12)
+                    .updating($dragOffset) { value, offset, _ in
+                        guard playback.hasTrack, isHorizontal(value.translation) else { return }
+                        offset = value.translation.width
+                    }
+                    .onEnded { value in
+                        let distance = value.translation.width
+                        guard playback.hasTrack, isHorizontal(value.translation),
+                              abs(distance) >= 24, abs(value.predictedEndTranslation.width) >= 55 else { return }
+                        let next = (distance < 0) == (layoutDirection == .leftToRight)
+                        insertionEdge = next ? .trailing : .leading
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
+                            if next { playback.next() } else { playback.previous() }
+                        }
+                    },
+                isEnabled: playback.hasTrack
+            )
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: dragOffset == 0)
+    }
+
+    private func isHorizontal(_ translation: CGSize) -> Bool {
+        abs(translation.width) > abs(translation.height)
     }
 }
 
-private struct MiniPlayerArtworkSettings: DynamicProperty {
-    private static let defaultLeading = 12
-    private static let defaultTrailing = 8
-    private static let defaultSide = 32
-
-    @AppStorage("debug.miniPlayerArtwork.leading") var leading = MiniPlayerArtworkSettings.defaultLeading
-    @AppStorage("debug.miniPlayerArtwork.trailing") var trailing = MiniPlayerArtworkSettings.defaultTrailing
-    @AppStorage("debug.miniPlayerArtwork.side") var side = MiniPlayerArtworkSettings.defaultSide
+private struct MiniPlayerButtonSettings: DynamicProperty {
+    @AppStorage("debug.miniButtons.playSize") var playSize = 44
+    @AppStorage("debug.miniButtons.nextSize") var nextSize = 44
+    @AppStorage("debug.miniButtons.playIcon") var playIcon = 22
+    @AppStorage("debug.miniButtons.nextIcon") var nextIcon = 21
+    @AppStorage("debug.miniButtons.leading") var leading = 8
+    @AppStorage("debug.miniButtons.spacing") var spacing = 8
+    @AppStorage("debug.miniButtons.trailing") var trailing = 12
 
     func reset() {
-        leading = Self.defaultLeading
-        trailing = Self.defaultTrailing
-        side = Self.defaultSide
+        playSize = 44
+        nextSize = 44
+        playIcon = 22
+        nextIcon = 21
+        leading = 8
+        spacing = 8
+        trailing = 12
+    }
+}
+
+private enum PlayerTransitionEffect: String, CaseIterable {
+    case morph, slide, fade, none
+
+    var title: String {
+        switch self {
+        case .morph: "迷你栏缩放"
+        case .slide: "垂直滑动"
+        case .fade: "淡入淡出"
+        case .none: "无动画"
+        }
+    }
+}
+
+private enum PlayerTransitionCurve: String, CaseIterable {
+    case spring, easeInOut, easeIn, easeOut, linear
+
+    var title: String {
+        switch self {
+        case .spring: "弹簧"
+        case .easeInOut: "先加速后减速"
+        case .easeIn: "加速"
+        case .easeOut: "减速"
+        case .linear: "线性"
+        }
+    }
+
+    var timing: UIView.AnimationCurve {
+        switch self {
+        case .spring, .easeInOut: .easeInOut
+        case .easeIn: .easeIn
+        case .easeOut: .easeOut
+        case .linear: .linear
+        }
+    }
+}
+
+private struct PlayerTransitionSettings: DynamicProperty {
+    @AppStorage var milliseconds: Int
+    @AppStorage var effect: PlayerTransitionEffect
+    @AppStorage var curve: PlayerTransitionCurve
+
+    init(opening: Bool) {
+        let key = opening ? "debug.playerTransition.open" : "debug.playerTransition.close"
+        _milliseconds = AppStorage(wrappedValue: 350, key + ".milliseconds")
+        _effect = AppStorage(wrappedValue: .morph, key + ".effect")
+        _curve = AppStorage(wrappedValue: .spring, key + ".curve")
+    }
+
+    func reset() {
+        milliseconds = 350
+        effect = .morph
+        curve = .spring
     }
 }
 
@@ -780,21 +617,6 @@ private final class VialPlayback {
         let artist: String?
     }
 
-    func previewTrack(direction: Int) -> MiniPlayerTextContent? {
-        guard hasTrack, direction != 0 else { return nil }
-        let step = direction < 0 ? 1 : -1
-        if preview != .system {
-            let count = Self.titles.count
-            let index = (previewIndex + count + step) % count
-            return .init(id: UInt64(index + 1), title: Self.titles[index], subtitle: "Vial")
-        }
-        guard let queue = systemQueue() else { return nil }
-        let index = Int(queue.current) + step
-        guard index >= 0, index < Int(queue.count),
-              let queued = queue.item(UInt(index)) else { return nil }
-        return .init(id: queued.persistentID, title: queued.title ?? "未知曲目", subtitle: queued.artist)
-    }
-
     func upcomingItems() -> [QueueEntry]? {
         if preview != .system {
             guard hasTrack else { return [] }
@@ -804,18 +626,6 @@ private final class VialPlayback {
         }
         guard item != nil else { return [] }
 
-        guard let queue = systemQueue() else { return nil }
-        let first = queue.current + 1
-        let end = first + min(queue.count - first, 50)
-        var entries: [QueueEntry] = []
-        for index in first..<end {
-            guard let queued = queue.item(index) else { return nil }
-            entries.append(QueueEntry(id: index, title: queued.title ?? "未知曲目", artist: queued.artist))
-        }
-        return entries
-    }
-
-    private func systemQueue() -> (count: UInt, current: UInt, item: (UInt) -> MPMediaItem?)? {
         let countSelector = NSSelectorFromString("numberOfItems")
         let indexSelector = NSSelectorFromString("indexOfNowPlayingItem")
         let itemSelector = NSSelectorFromString("nowPlayingItemAtIndex:")
@@ -830,11 +640,18 @@ private final class VialPlayback {
         let count = unsafeBitCast(method_getImplementation(countMethod), to: IndexGetter.self)(player, countSelector)
         let current = unsafeBitCast(method_getImplementation(indexMethod), to: IndexGetter.self)(player, indexSelector)
         guard count <= UInt(Int.max), current < count else { return nil }
+        let first = current + 1
+        let end = first + min(count - first, 50)
         let lookup = unsafeBitCast(method_getImplementation(itemMethod), to: ItemGetter.self)
-        let player = self.player
-        return (count, current, { index in
-            lookup(player, itemSelector, index)?.takeUnretainedValue() as? MPMediaItem
-        })
+
+        var entries: [QueueEntry] = []
+        for index in first..<end {
+            guard let queued = lookup(player, itemSelector, index)?.takeUnretainedValue() as? MPMediaItem else {
+                return nil
+            }
+            entries.append(QueueEntry(id: index, title: queued.title ?? "未知曲目", artist: queued.artist))
+        }
+        return entries
     }
 
     fileprivate static func privateMethod(_ object: NSObject, _ selector: Selector, returns: [String],
@@ -1551,14 +1368,16 @@ private struct MediaPlayerButton: UIViewRepresentable {
             if let animation {
                 animation.translatesAutoresizingMaskIntoConstraints = false
                 button.addSubview(animation)
+                let dimensions = symbolSize.map { size in
+                    [animation.widthAnchor.constraint(equalToConstant: size),
+                     animation.heightAnchor.constraint(equalToConstant: size)]
+                } ?? [animation.widthAnchor.constraint(equalTo: button.widthAnchor),
+                      animation.heightAnchor.constraint(equalTo: button.heightAnchor)]
                 NSLayoutConstraint.activate([
                     animation.centerXAnchor.constraint(equalTo: button.centerXAnchor),
                     animation.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-                    symbolSize.map { animation.widthAnchor.constraint(equalToConstant: $0) }
-                        ?? animation.widthAnchor.constraint(equalTo: button.widthAnchor),
-                    symbolSize.map { animation.heightAnchor.constraint(equalToConstant: $0) }
-                        ?? animation.heightAnchor.constraint(equalTo: button.heightAnchor),
-                ])
+                ] + dimensions)
+                context.coordinator.transportDimensions = dimensions
                 context.coordinator.transport = animation
             }
         }
@@ -1569,6 +1388,11 @@ private struct MediaPlayerButton: UIViewRepresentable {
         context.coordinator.action = action
         guard let button = view as? UIButton else { return }
         let animation = context.coordinator.transport
+        if let symbolSize {
+            for constraint in context.coordinator.transportDimensions {
+                constraint.constant = symbolSize
+            }
+        }
         let mounted = animation?.update(symbol: symbol) == true
         animation?.isHidden = !mounted
         animation?.alpha = isEnabled ? 1 : 0.35
@@ -1587,6 +1411,7 @@ private struct MediaPlayerButton: UIViewRepresentable {
     final class Coordinator: NSObject {
         var action: (() -> Void)?
         weak var transport: TransportArtworkView?
+        var transportDimensions: [NSLayoutConstraint] = []
 
         @MainActor @objc func activate() {
             if transport?.isHidden == false { transport?.didActivate() }
@@ -1911,6 +1736,21 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         guard !didAnimateOpening else { return }
         didAnimateOpening = true
         guard !UIAccessibility.isReduceMotionEnabled, source?.window != nil else { return }
+        let settings = PlayerTransitionSettings(opening: true)
+        switch settings.effect {
+        case .none:
+            return
+        case .fade:
+            panel.alpha = 0
+            animate(settings, { self.panel.alpha = 1 })
+            return
+        case .slide:
+            movePanel(by: view.bounds.height)
+            animate(settings, { self.movePanel(by: 0) })
+            return
+        case .morph:
+            break
+        }
         let offset = collapsedOffset
         let compact = playback.hasTrack && !playback.isPlaying
         panel.clipsToBounds = false
@@ -1918,7 +1758,7 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         transitionSurface.layer.cornerRadius = miniPlayerFrame.height / 2
         transitionSurface.alpha = 1
         setCollapsedAppearance(offset: offset)
-        animate({
+        animate(settings, {
             self.transitionSurface.frame = self.view.bounds
             self.transitionSurface.layer.cornerRadius = 0
             self.movePanel(by: 0)
@@ -2064,13 +1904,18 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         panel.layer.cornerRadius = dragCornerRadius * min(1, offset / 24)
     }
 
-    private func animate(_ changes: @escaping () -> Void, completion: (() -> Void)? = nil) {
-        if UIAccessibility.isReduceMotionEnabled {
+    private func animate(_ settings: PlayerTransitionSettings?,
+                         _ changes: @escaping () -> Void, completion: (() -> Void)? = nil) {
+        let duration = Double(settings?.milliseconds ?? 350) / 1000
+        if UIAccessibility.isReduceMotionEnabled || duration <= 0 {
             changes()
             completion?()
             return
         }
-        let animation = UIViewPropertyAnimator(duration: 0.35, dampingRatio: 0.87, animations: changes)
+        let curve = settings?.curve ?? .spring
+        let animation = curve == .spring
+            ? UIViewPropertyAnimator(duration: duration, dampingRatio: 0.87, animations: changes)
+            : UIViewPropertyAnimator(duration: duration, curve: curve.timing, animations: changes)
         animation.addCompletion { [weak self] _ in
             self?.animator = nil
             completion?()
@@ -2111,25 +1956,38 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     }
 
     private func bounceBack() {
-        animate({ self.movePanel(by: 0) })
+        animate(nil, { self.movePanel(by: 0) })
     }
 
     private func closePlayer() {
         guard animator == nil, !closing else { return }
         closing = true
+        let settings = PlayerTransitionSettings(opening: false)
+        let finish: () -> Void = { [weak self] in self?.dismiss(animated: false) }
+        switch settings.effect {
+        case .none:
+            finish()
+            return
+        case .fade:
+            animate(settings, { self.panel.alpha = 0 }, completion: finish)
+            return
+        case .slide:
+            animate(settings, { self.movePanel(by: self.view.bounds.height) }, completion: finish)
+            return
+        case .morph:
+            break
+        }
         let offset = collapsedOffset
         panel.clipsToBounds = false
         transitionSurface.frame = panel.frame
         transitionSurface.layer.cornerRadius = panel.layer.cornerRadius
         transitionSurface.alpha = 1
         panel.backgroundColor = .clear
-        animate({
+        animate(settings, {
             self.transitionSurface.frame = self.miniPlayerFrame
             self.transitionSurface.layer.cornerRadius = self.miniPlayerFrame.height / 2
             self.setCollapsedAppearance(offset: offset)
-        }, completion: { [weak self] in
-            self?.dismiss(animated: false)
-        })
+        }, completion: finish)
     }
 
     override func accessibilityPerformEscape() -> Bool {
@@ -2138,11 +1996,36 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     }
 }
 
+private struct PlayerTransitionDebugControls: View {
+    let title: String
+    var settings: PlayerTransitionSettings
+
+    var body: some View {
+        DisclosureGroup(title) {
+            Picker("效果", selection: settings.$effect) {
+                ForEach(PlayerTransitionEffect.allCases, id: \.self) { effect in
+                    Text(effect.title).tag(effect)
+                }
+            }
+            Stepper("时长 \(settings.milliseconds) ms", value: settings.$milliseconds,
+                    in: 50...2000, step: 25)
+                .disabled(settings.effect == .none)
+            Picker("曲线", selection: settings.$curve) {
+                ForEach(PlayerTransitionCurve.allCases, id: \.self) { curve in
+                    Text(curve.title).tag(curve)
+                }
+            }
+            .disabled(settings.effect == .none)
+            Button("恢复默认值", systemImage: "arrow.counterclockwise") { settings.reset() }
+        }
+    }
+}
+
 private struct VialDebugSettingsView: View {
     @AppStorage("debug.playerPreview") private var playerPreview = PlayerPreview.system
     @State private var playerControlReport: String?
     @State private var libraryAuthorization = MPMediaLibrary.authorizationStatus()
-    private var miniArtwork = MiniPlayerArtworkSettings()
+    private var miniButtons = MiniPlayerButtonSettings()
     private var grabberSettings = PlayerGrabberSettings()
     @ObservedObject private var layout = VialHeaderSettings.shared
     @AppStorage("debug.header.lightTint") private var lightTint = "#FFFFFF"
@@ -2191,14 +2074,23 @@ private struct VialDebugSettingsView: View {
             }
 
             Section {
-                DisclosureGroup("迷你播放器封面") {
-                    Stepper("左边距 \(miniArtwork.leading) pt", value: miniArtwork.$leading, in: 0...32)
-                    Stepper("右边距 \(miniArtwork.trailing) pt", value: miniArtwork.$trailing, in: 0...32)
-                    Stepper("封面边长 \(miniArtwork.side) pt", value: miniArtwork.$side, in: 16...44)
+                DisclosureGroup("迷你播放器按钮") {
+                    Stepper("播放按钮边长 \(miniButtons.playSize) pt", value: miniButtons.$playSize, in: 24...64)
+                    Stepper("播放图标 \(miniButtons.playIcon) pt", value: miniButtons.$playIcon, in: 10...44)
+                    Stepper("下一首按钮边长 \(miniButtons.nextSize) pt", value: miniButtons.$nextSize, in: 24...64)
+                    Stepper("下一首图标 \(miniButtons.nextIcon) pt", value: miniButtons.$nextIcon, in: 10...44)
+                    Stepper("标题与按钮间距 \(miniButtons.leading) pt", value: miniButtons.$leading, in: 0...24)
+                    Stepper("按钮间距 \(miniButtons.spacing) pt", value: miniButtons.$spacing, in: 0...24)
+                    Stepper("按钮右边距 \(miniButtons.trailing) pt", value: miniButtons.$trailing, in: 0...32)
                     Button("恢复默认值", systemImage: "arrow.counterclockwise") {
-                        miniArtwork.reset()
+                        miniButtons.reset()
                     }
                 }
+            }
+
+            Section {
+                PlayerTransitionDebugControls(title: "展开动画", settings: .init(opening: true))
+                PlayerTransitionDebugControls(title: "收起动画", settings: .init(opening: false))
             }
 
             Section {
