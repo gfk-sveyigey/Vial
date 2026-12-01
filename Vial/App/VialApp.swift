@@ -277,14 +277,10 @@ private struct VialTabsView: View {
               presenter.presentedViewController == nil, !source.bounds.isEmpty else { return }
         let controller = PlayerPanelController(
             source: source,
-            playback: playback,
-            artworkSide: CGFloat(miniArtwork.side),
-            artworkLeading: CGFloat(miniArtwork.leading)
+            playback: playback
         )
-        if !UIAccessibility.isReduceMotionEnabled {
-            controller.preferredTransition = .zoom { [weak source] _ in source }
-        }
-        presenter.present(controller, animated: !UIAccessibility.isReduceMotionEnabled)
+        // Own the transition and its gestures; UIKit's zoom installs its own dismissal gestures.
+        presenter.present(controller, animated: false)
     }
 }
 
@@ -350,6 +346,7 @@ private final class VialPlayback {
             item = current
             artwork = current?.artwork?.image(at: CGSize(width: 1000, height: 1000))
         }
+        PlayerControlDiagnostics.recordPlayback(authorized: authorized, hasItem: current != nil, hasArtwork: artwork != nil)
         let snapshot = current == nil ? nil : Self.privateObject(player, "serverTimeSnapshot")
         isPlaying = current != nil && player.playbackState == .playing
         let selector = NSSelectorFromString("currentTime")
@@ -487,19 +484,13 @@ private struct VialPlayerView: View {
     @State private var queueEntries: [VialPlayback.QueueEntry]?
     private var grabberSettings = PlayerGrabberSettings()
 
-    init(playback: VialPlayback, dismiss: @escaping () -> Void, artworkHeight: CGFloat,
-         updateArtwork: @escaping (UIImage?) -> Void) {
-        self.playback = playback
-        self.dismiss = dismiss
-        self.artworkHeight = artworkHeight
-        self.updateArtwork = updateArtwork
-    }
+    let panelSafeArea: EdgeInsets
 
     var body: some View {
         GeometryReader { viewport in
             let layout = VialPlayerLayout(
                 size: viewport.size,
-                safeArea: viewport.safeAreaInsets
+                safeArea: panelSafeArea
             )
             VStack(spacing: layout.sectionSpacing) {
                 Color.clear.frame(height: artworkHeight)
@@ -525,13 +516,15 @@ private struct VialPlayerView: View {
             }
             .frame(maxWidth: .infinity)
             .frame(maxHeight: .infinity, alignment: .top)
+            .overlay(alignment: .top) { grabber }
+            .padding(panelSafeArea)
             .background {
                 if playback.item != nil {
                     playingBackground
                 }
             }
-            .overlay(alignment: .top) { grabber }
         }
+            .ignoresSafeArea(.container)
             .accessibilityAddTraits(.isModal)
             .onChange(of: playback.artwork, initial: true) { _, image in updateArtwork(image) }
             .onChange(of: playback.item?.persistentID) { _, _ in
@@ -574,7 +567,6 @@ private struct VialPlayerView: View {
                 }
             }
         }
-        .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -728,6 +720,7 @@ private struct VialPlayerLayout {
 @MainActor
 private enum PlayerControlDiagnostics {
     private static var constructed: [String: String] = [:]
+    private static var playback = "尚未读取"
     #if DEBUG
     private static var frameworkHandles: [String: UnsafeMutableRawPointer] = [:]
 
@@ -760,6 +753,12 @@ private enum PlayerControlDiagnostics {
         constructed[name] = mounted ? "已挂载 CAAR 并提交状态，待真机确认绘制" : "CAAR 不可用，使用静态图标"
     }
 
+    static func recordPlayback(authorized: Bool, hasItem: Bool, hasArtwork: Bool) {
+        playback = !authorized ? "未授权读取媒体资料库" :
+            !hasItem ? "无当前曲目，使用系统底色" :
+            hasArtwork ? "有当前曲目及封面" : "有当前曲目，但未取得封面"
+    }
+
     static func report() -> String {
         let classes = [
             "MPButton", "MPRouteButton", "MPVolumeSlider", "MPMediaControls",
@@ -770,7 +769,7 @@ private enum PlayerControlDiagnostics {
             "_TtC5Music23NowPlayingShuffleButton", "_TtC5Music22NowPlayingRepeatButton",
             "_TtC5Music12VolumeSlider",
         ]
-        return (["iOS \(UIDevice.current.systemVersion)"] + classes.map { name in
+        return (["iOS \(UIDevice.current.systemVersion)", "播放背景: \(playback)"] + classes.map { name in
             if let actual = constructed[name] { return "\(name): \(actual)" }
             guard let type = NSClassFromString(name) else { return "\(name): 类不可解析" }
             let image = class_getImageName(type).map {
@@ -1227,8 +1226,6 @@ private struct PlayerSourceMarker: UIViewRepresentable {
 private final class PlayerPanelController: UIViewController, UIGestureRecognizerDelegate {
     private weak var source: UIView?
     private let playback: VialPlayback
-    private let artworkSide: CGFloat
-    private let artworkLeading: CGFloat
     private let panel = UIView()
     private let artwork = UIView()
     private let symbol = UIImageView()
@@ -1236,16 +1233,15 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     private var content: UIHostingController<VialPlayerView>?
     private var animator: UIViewPropertyAnimator?
     private var opened = false
+    private var didAnimateOpening = false
     private var closing = false
     private var isDragging = false
     private var lastLayoutSize: CGSize = .zero
     private var lastSafeAreaInsets: UIEdgeInsets = .zero
 
-    init(source: UIView, playback: VialPlayback, artworkSide: CGFloat, artworkLeading: CGFloat) {
+    init(source: UIView, playback: VialPlayback) {
         self.source = source
         self.playback = playback
-        self.artworkSide = artworkSide
-        self.artworkLeading = artworkLeading
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .overFullScreen
         overrideUserInterfaceStyle = source.traitCollection.accessibilityContrast == .high ? .unspecified : .dark
@@ -1259,6 +1255,7 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         view.accessibilityViewIsModal = true
         panel.backgroundColor = .systemBackground
         panel.clipsToBounds = true
+        panel.layer.cornerCurve = .continuous
         view.addSubview(panel)
 
         artwork.clipsToBounds = true
@@ -1286,11 +1283,26 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         content = host
         panel.addSubview(artwork)
         setArtwork(playback.artwork)
-        layoutPanel(expanded: true)
+        layoutPanel()
         lastLayoutSize = view.bounds.size
         lastSafeAreaInsets = view.safeAreaInsets
     }
 
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard !didAnimateOpening else { return }
+        didAnimateOpening = true
+        guard !UIAccessibility.isReduceMotionEnabled, let transform = miniPlayerTransform() else { return }
+        panel.transform = transform
+        panel.layer.cornerRadius = dragCornerRadius
+        panel.alpha = 0
+        animate({
+            self.panel.transform = .identity
+            self.panel.layer.cornerRadius = 0
+            self.panel.alpha = 1
+        })
+    }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
@@ -1299,19 +1311,18 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         lastLayoutSize = view.bounds.size
         lastSafeAreaInsets = view.safeAreaInsets
         content?.rootView = playerContent
-        layoutPanel(expanded: true)
+        layoutPanel()
+    }
+
+    private var panelSafeArea: EdgeInsets {
+        let insets = view.safeAreaInsets
+        let isRTL = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        return EdgeInsets(top: insets.top, leading: isRTL ? insets.right : insets.left,
+                          bottom: insets.bottom, trailing: isRTL ? insets.left : insets.right)
     }
 
     private var expandedArtworkSide: CGFloat {
-        VialPlayerLayout(
-            size: view.bounds.size,
-            safeArea: EdgeInsets(
-                top: view.safeAreaInsets.top,
-                leading: view.safeAreaInsets.left,
-                bottom: view.safeAreaInsets.bottom,
-                trailing: view.safeAreaInsets.right
-            )
-        ).artworkSide
+        VialPlayerLayout(size: view.bounds.size, safeArea: panelSafeArea).artworkSide
     }
 
     private var playerContent: VialPlayerView {
@@ -1319,7 +1330,8 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
             playback: playback,
             dismiss: { [weak self] in self?.closePlayer() },
             artworkHeight: expandedArtworkSide + 48,
-            updateArtwork: { [weak self] artwork in self?.setArtwork(artwork) }
+            updateArtwork: { [weak self] artwork in self?.setArtwork(artwork) },
+            panelSafeArea: panelSafeArea
         )
     }
 
@@ -1347,24 +1359,36 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         }
     }
 
-    private func layoutPanel(expanded: Bool) {
-        let sourceFrame = source.map { view.convert($0.bounds, from: $0) } ?? view.bounds
+    private func layoutPanel() {
         panel.transform = .identity
-        panel.frame = expanded ? view.bounds : sourceFrame
-        panel.layer.cornerRadius = expanded ? 0 : sourceFrame.height / 2
+        panel.frame = view.bounds
+        panel.layer.cornerRadius = 0
+        content?.view.frame = panel.bounds
+        content?.view.alpha = 1
 
-        let fullBounds = view.bounds
-        content?.view.frame = fullBounds
-        content?.view.alpha = expanded ? 1 : 0
-
-        let side = expanded ? expandedArtworkSide : artworkSide
-        let x = expanded ? (panel.bounds.width - side) / 2 : artworkLeading
-        let y = expanded ? view.safeAreaInsets.top + 48 : (panel.bounds.height - side) / 2
-        artwork.frame = CGRect(x: x, y: y, width: side, height: side)
-        artwork.layer.cornerRadius = expanded
-            ? (traitCollection.horizontalSizeClass == .regular ? 7 : 5.5)
-            : side * 7 / 32
+        let side = expandedArtworkSide
+        artwork.frame = CGRect(x: (panel.bounds.width - side) / 2, y: view.safeAreaInsets.top + 48,
+                               width: side, height: side)
+        artwork.layer.cornerRadius = traitCollection.horizontalSizeClass == .regular ? 7 : 5.5
         layoutArtworkImage(side: side)
+    }
+
+    private var dragCornerRadius: CGFloat { min(32, panel.bounds.width * 0.08) }
+
+    private func miniPlayerTransform() -> CGAffineTransform? {
+        guard let source, source.window != nil, panel.bounds.width > 0, panel.bounds.height > 0 else {
+            return nil
+        }
+        let target = view.convert(source.bounds, from: source)
+        guard !target.isEmpty else { return nil }
+        let scale = min(1, target.width / panel.bounds.width, target.height / panel.bounds.height)
+        return CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+                                 tx: target.midX - panel.center.x, ty: target.midY - panel.center.y)
+    }
+
+    private func movePanel(by offset: CGFloat) {
+        panel.transform = CGAffineTransform(translationX: 0, y: offset)
+        panel.layer.cornerRadius = dragCornerRadius * min(1, offset / 24)
     }
 
     private func animate(_ changes: @escaping () -> Void, completion: (() -> Void)? = nil) {
@@ -1393,8 +1417,9 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         switch pan.state {
         case .began:
             isDragging = true
+            movePanel(by: offset)
         case .changed:
-            panel.transform = CGAffineTransform(translationX: 0, y: offset)
+            movePanel(by: offset)
         case .ended:
             isDragging = false
             let projected = offset + max(0, pan.velocity(in: view).y) * 0.2
@@ -1412,13 +1437,20 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     }
 
     private func bounceBack() {
-        animate({ self.panel.transform = .identity })
+        animate({ self.movePanel(by: 0) })
     }
 
     private func closePlayer() {
         guard animator == nil, !closing else { return }
         closing = true
-        dismiss(animated: !UIAccessibility.isReduceMotionEnabled)
+        let transform = miniPlayerTransform() ?? CGAffineTransform(translationX: 0, y: view.bounds.height)
+        animate({
+            self.panel.transform = transform
+            self.panel.layer.cornerRadius = self.dragCornerRadius
+            self.panel.alpha = 0
+        }, completion: { [weak self] in
+            self?.dismiss(animated: false)
+        })
     }
 
     override func accessibilityPerformEscape() -> Bool {
