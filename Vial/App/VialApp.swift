@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CoreImage
 import QuartzCore
 import Observation
 import MediaPlayer
@@ -1662,7 +1663,10 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     private weak var sourceArtwork: UIView?
     private let playback: VialPlayback
     private let panel = UIView()
-    private let transitionSurface = UIView()
+    private let backdrop = UIImageView()
+    private let backdropShade = UIView()
+    private static let backdropContext = CIContext()
+    private weak var backdropArtwork: UIImage?
     private let artwork = UIView()
     private let symbol = UIImageView()
     private var showsArtworkImage = false
@@ -1670,6 +1674,7 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     private var animator: UIViewPropertyAnimator?
     private var opened = false
     private var didAnimateOpening = false
+    private var openingSettings: PlayerTransitionSettings?
     private var closing = false
     private var isDragging = false
     private var lastLayoutSize: CGSize = .zero
@@ -1690,14 +1695,17 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         super.viewDidLoad()
         view.backgroundColor = .clear
         view.accessibilityViewIsModal = true
-        panel.backgroundColor = .systemBackground
+        panel.backgroundColor = .clear
         panel.clipsToBounds = true
         panel.layer.cornerCurve = .continuous
-        transitionSurface.isUserInteractionEnabled = false
-        transitionSurface.backgroundColor = .systemBackground
-        transitionSurface.layer.cornerCurve = .continuous
-        transitionSurface.alpha = 0
-        view.addSubview(transitionSurface)
+        backdrop.isUserInteractionEnabled = false
+        backdrop.backgroundColor = .systemBackground
+        backdrop.contentMode = .scaleAspectFill
+        backdrop.clipsToBounds = true
+        backdrop.layer.cornerCurve = .continuous
+        backdropShade.backgroundColor = UIColor.black.withAlphaComponent(0.44)
+        backdrop.addSubview(backdropShade)
+        view.addSubview(backdrop)
         view.addSubview(panel)
 
         artwork.clipsToBounds = true
@@ -1725,42 +1733,57 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         content = host
         panel.addSubview(artwork)
         setArtwork(playback.artwork)
+        let settings = PlayerTransitionSettings(opening: true)
+        if !UIAccessibility.isReduceMotionEnabled, settings.effect != .none {
+            openingSettings = settings
+        }
         layoutPanel()
+        prepareOpeningAppearance()
         lastLayoutSize = view.bounds.size
         lastSafeAreaInsets = view.safeAreaInsets
     }
 
+    private func prepareOpeningAppearance() {
+        guard let settings = openingSettings else { return }
+        switch settings.effect {
+        case .none:
+            break
+        case .fade:
+            panel.alpha = 0
+            backdrop.alpha = 0
+        case .slide:
+            movePanel(by: view.bounds.height)
+        case .morph:
+            let target = miniPlayerFrame
+            panel.clipsToBounds = false
+            setCollapsedAppearance(offset: collapsedOffset)
+            setBackdropFrame(target, radius: target.height / 2)
+        }
+    }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         guard !didAnimateOpening else { return }
         didAnimateOpening = true
-        guard !UIAccessibility.isReduceMotionEnabled, source?.window != nil else { return }
-        let settings = PlayerTransitionSettings(opening: true)
+        guard let settings = openingSettings else { return }
+        openingSettings = nil
         switch settings.effect {
         case .none:
             return
         case .fade:
-            panel.alpha = 0
-            animate(settings, { self.panel.alpha = 1 })
+            animate(settings, {
+                self.panel.alpha = 1
+                self.backdrop.alpha = 1
+            })
             return
         case .slide:
-            movePanel(by: view.bounds.height)
             animate(settings, { self.movePanel(by: 0) })
             return
         case .morph:
             break
         }
-        let offset = collapsedOffset
         let compact = playback.hasTrack && !playback.isPlaying
-        panel.clipsToBounds = false
-        transitionSurface.frame = miniPlayerFrame
-        transitionSurface.layer.cornerRadius = miniPlayerFrame.height / 2
-        transitionSurface.alpha = 1
-        setCollapsedAppearance(offset: offset)
         animate(settings, {
-            self.transitionSurface.frame = self.view.bounds
-            self.transitionSurface.layer.cornerRadius = 0
             self.movePanel(by: 0)
             self.content?.view.alpha = 1
             self.artwork.alpha = 1
@@ -1768,8 +1791,6 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
             self.artwork.layer.cornerRadius = self.expandedArtworkRadius
         }, completion: { [weak self] in
             guard let self else { return }
-            self.panel.backgroundColor = .systemBackground
-            self.transitionSurface.alpha = 0
             self.panel.clipsToBounds = true
             self.setArtworkScale(compact: self.playback.hasTrack && !self.playback.isPlaying, animated: false)
         })
@@ -1783,6 +1804,7 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         lastSafeAreaInsets = view.safeAreaInsets
         content?.rootView = playerContent
         layoutPanel()
+        prepareOpeningAppearance()
     }
 
     private var panelSafeArea: EdgeInsets {
@@ -1813,6 +1835,11 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     }
 
     private func setArtwork(_ image: UIImage?) {
+        if backdropArtwork !== image {
+            backdropArtwork = image
+            backdrop.image = image.flatMap { Self.blurredBackdrop($0) }
+        }
+        backdropShade.isHidden = backdrop.image == nil
         showsArtworkImage = image != nil
         artwork.backgroundColor = image == nil ? .secondarySystemFill : .clear
         symbol.image = image ?? PlayerArtworkStyle.placeholderSymbol()?.withRenderingMode(.alwaysTemplate)
@@ -1820,6 +1847,22 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         artwork.accessibilityLabel = image == nil ? "封面占位" : "歌曲封面"
         symbol.contentMode = image == nil ? .scaleAspectFit : .scaleAspectFill
         layoutArtworkImage(side: artwork.bounds.width)
+    }
+
+    private static func blurredBackdrop(_ image: UIImage) -> UIImage? {
+        guard image.size.width > 0, image.size.height > 0 else { return nil }
+        let factor = 128 / max(image.size.width, image.size.height)
+        let size = CGSize(width: max(1, image.size.width * factor),
+                          height: max(1, image.size.height * factor))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let thumbnail = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        guard let cgImage = thumbnail.cgImage else { return nil }
+        let input = CIImage(cgImage: cgImage)
+        let blurred = input.clampedToExtent().applyingGaussianBlur(sigma: 12).cropped(to: input.extent)
+        return backdropContext.createCGImage(blurred, from: input.extent).map { UIImage(cgImage: $0) }
     }
 
     private func layoutArtworkImage(side: CGFloat) {
@@ -1840,6 +1883,7 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         panel.transform = .identity
         panel.frame = view.bounds
         panel.layer.cornerRadius = 0
+        setBackdropFrame(panel.frame, radius: 0)
         content?.view.frame = panel.bounds
         content?.view.alpha = 1
 
@@ -1880,9 +1924,8 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     }
 
     private func setCollapsedAppearance(offset: CGFloat) {
-        movePanel(by: offset)
+        movePanel(by: offset, movesBackdrop: false)
         content?.view.alpha = 0
-        panel.backgroundColor = .clear
         guard let sourceArtwork, sourceArtwork.window != nil, artwork.bounds.width > 0 else {
             artwork.alpha = 0
             return
@@ -1899,9 +1942,16 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         artwork.layer.cornerRadius = artwork.bounds.width * 7 / 32
     }
 
-    private func movePanel(by offset: CGFloat) {
+    private func movePanel(by offset: CGFloat, movesBackdrop: Bool = true) {
         panel.transform = CGAffineTransform(translationX: 0, y: offset)
         panel.layer.cornerRadius = dragCornerRadius * min(1, offset / 24)
+        if movesBackdrop { setBackdropFrame(panel.frame, radius: panel.layer.cornerRadius) }
+    }
+
+    private func setBackdropFrame(_ frame: CGRect, radius: CGFloat) {
+        backdrop.frame = frame
+        backdrop.layer.cornerRadius = radius
+        backdropShade.frame = backdrop.bounds
     }
 
     private func animate(_ settings: PlayerTransitionSettings?,
@@ -1969,7 +2019,10 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
             finish()
             return
         case .fade:
-            animate(settings, { self.panel.alpha = 0 }, completion: finish)
+            animate(settings, {
+                self.panel.alpha = 0
+                self.backdrop.alpha = 0
+            }, completion: finish)
             return
         case .slide:
             animate(settings, { self.movePanel(by: self.view.bounds.height) }, completion: finish)
@@ -1977,15 +2030,18 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         case .morph:
             break
         }
+        let target = miniPlayerFrame
+        guard !target.isEmpty else {
+            animate(settings, {
+                self.panel.alpha = 0
+                self.backdrop.alpha = 0
+            }, completion: finish)
+            return
+        }
         let offset = collapsedOffset
         panel.clipsToBounds = false
-        transitionSurface.frame = panel.frame
-        transitionSurface.layer.cornerRadius = panel.layer.cornerRadius
-        transitionSurface.alpha = 1
-        panel.backgroundColor = .clear
         animate(settings, {
-            self.transitionSurface.frame = self.miniPlayerFrame
-            self.transitionSurface.layer.cornerRadius = self.miniPlayerFrame.height / 2
+            self.setBackdropFrame(target, radius: target.height / 2)
             self.setCollapsedAppearance(offset: offset)
         }, completion: finish)
     }
