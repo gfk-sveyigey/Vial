@@ -205,6 +205,7 @@ private struct VialTabsView: View {
     let preferences: VialNavigationPreferences
     @Binding var selection: VialTab
     @State private var playerSource: UIView?
+    @State private var miniArtworkSource: UIView?
     @State private var playback = VialPlayback()
     @AppStorage("debug.playerPreview") private var playerPreview = PlayerPreview.system
     private let playbackClock = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
@@ -239,12 +240,11 @@ private struct VialTabsView: View {
                 } label: {
                     HStack(alignment: .center, spacing: 0) {
                         PlayerArtworkPlaceholder(side: CGFloat(miniArtwork.side), image: playback.artwork)
+                        .background { PlayerSourceMarker { miniArtworkSource = $0 } }
                         .accessibilityHidden(true)
                         .padding(.leading, CGFloat(miniArtwork.leading))
                         .padding(.trailing, CGFloat(miniArtwork.trailing))
-                        Text(playback.title ?? "未在播放")
-                            .font(.system(size: 14, weight: .medium))
-                            .lineLimit(1)
+                        MiniPlayerTitle(playback: playback)
                     }
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
@@ -253,10 +253,10 @@ private struct VialTabsView: View {
 
                 MediaPlayerButton(title: playback.isPlaying ? "暂停" : "播放",
                                   symbol: playback.isPlaying ? "pause.fill" : "play.fill",
-                                  isEnabled: playback.hasTrack, transport: .playPause, action: { playback.toggle() })
+                                  isEnabled: playback.hasTrack, transport: .playPause, symbolSize: 22, action: { playback.toggle() })
                     .frame(width: 44, height: 44)
                 MediaPlayerButton(title: "下一首", symbol: "forward.fill",
-                                  isEnabled: playback.hasTrack, transport: .skip, action: { playback.next() })
+                                  isEnabled: playback.hasTrack, transport: .skip, symbolSize: 21, action: { playback.next() })
                     .frame(width: 44, height: 44)
             }
             .labelStyle(.iconOnly)
@@ -280,10 +280,55 @@ private struct VialTabsView: View {
               presenter.presentedViewController == nil, !source.bounds.isEmpty else { return }
         let controller = PlayerPanelController(
             source: source,
+            sourceArtwork: miniArtworkSource,
             playback: playback
         )
         // Own the transition and its gestures; UIKit's zoom installs its own dismissal gestures.
         presenter.present(controller, animated: false)
+    }
+}
+
+private struct MiniPlayerTitle: View {
+    let playback: VialPlayback
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var dragOffset: CGFloat = 0
+    @State private var insertionEdge: Edge = .trailing
+
+    var body: some View {
+        Text(playback.title ?? "未在播放")
+            .font(.system(size: 14, weight: .medium))
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .id(playback.trackID)
+            .transition(reduceMotion ? .identity : .push(from: insertionEdge))
+            .offset(x: reduceMotion ? 0 : dragOffset)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .clipped()
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 12)
+                    .updating($dragOffset) { value, offset, _ in
+                        guard playback.hasTrack, isHorizontal(value.translation) else { return }
+                        offset = value.translation.width
+                    }
+                    .onEnded { value in
+                        let distance = value.translation.width
+                        guard playback.hasTrack, isHorizontal(value.translation),
+                              abs(distance) >= 24, abs(value.predictedEndTranslation.width) >= 55 else { return }
+                        let next = (distance < 0) == (layoutDirection == .leftToRight)
+                        insertionEdge = next ? .trailing : .leading
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
+                            if next { playback.next() } else { playback.previous() }
+                        }
+                    },
+                isEnabled: playback.hasTrack
+            )
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: dragOffset == 0)
+    }
+
+    private func isHorizontal(_ translation: CGSize) -> Bool {
+        abs(translation.width) > abs(translation.height)
     }
 }
 
@@ -343,7 +388,7 @@ private final class VialPlayback {
     private var preview = PlayerPreview.system
     private var previewIndex = 0
     private var previewTick = Date()
-    private static let titles = ["Midnight Signal", "First Light"]
+    private static let titles = ["Midnight Signal", "First Light", "After Hours"]
 
     var title: String? { preview == .system ? item?.title : hasTrack ? Self.titles[previewIndex] : nil }
     var artist: String? { preview == .system ? item?.artist : hasTrack ? "Vial" : nil }
@@ -375,9 +420,10 @@ private final class VialPlayback {
         }
     }
 
-    private func skipPreview() {
+    private func skipPreview(_ direction: Int = 1) {
         guard hasTrack else { return }
-        previewIndex = (previewIndex + 1) % Self.titles.count
+        let count = Self.titles.count
+        previewIndex = (previewIndex + count + direction) % count
         position = 0
         previewTick = Date()
         updatePreviewArtwork()
@@ -464,7 +510,7 @@ private final class VialPlayback {
 
     func previous() {
         if preview != .system {
-            skipPreview()
+            skipPreview(-1)
             return
         }
         guard item != nil else { return }
@@ -588,6 +634,7 @@ private struct VialPlayerView: View {
     let dismiss: () -> Void
     let artworkHeight: CGFloat
     let updateArtwork: (UIImage?) -> Void
+    let updateArtworkScale: (Bool, Bool) -> Void
     @State private var seekPosition: Double?
     @State private var showsQueue = false
     @State private var queueEntries: [VialPlayback.QueueEntry]?
@@ -596,11 +643,13 @@ private struct VialPlayerView: View {
     let panelSafeArea: EdgeInsets
 
     init(playback: VialPlayback, dismiss: @escaping () -> Void, artworkHeight: CGFloat,
-         updateArtwork: @escaping (UIImage?) -> Void, panelSafeArea: EdgeInsets) {
+         updateArtwork: @escaping (UIImage?) -> Void,
+         updateArtworkScale: @escaping (Bool, Bool) -> Void, panelSafeArea: EdgeInsets) {
         self.playback = playback
         self.dismiss = dismiss
         self.artworkHeight = artworkHeight
         self.updateArtwork = updateArtwork
+        self.updateArtworkScale = updateArtworkScale
         self.panelSafeArea = panelSafeArea
     }
 
@@ -645,6 +694,9 @@ private struct VialPlayerView: View {
             .ignoresSafeArea(.container)
             .accessibilityAddTraits(.isModal)
             .onChange(of: playback.artwork, initial: true) { _, image in updateArtwork(image) }
+            .onChange(of: playback.hasTrack && !playback.isPlaying) { _, compact in
+                updateArtworkScale(compact, true)
+            }
             .onChange(of: playback.trackID) { _, _ in
                 seekPosition = nil
                 if showsQueue { queueEntries = playback.upcomingItems() }
@@ -690,7 +742,7 @@ private struct VialPlayerView: View {
     }
 
     private var playbackDeck: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 6) {
             PlayerProgressTrack(
                 position: seekPosition ?? playback.position,
                 duration: playback.duration,
@@ -711,41 +763,46 @@ private struct VialPlayerView: View {
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
 
-            HStack(spacing: 8) {
+            HStack(spacing: 0) {
                 MediaPlayerButton(title: "随机播放", symbol: "shuffle", isEnabled: playback.hasTrack,
-                                  isSelected: playback.shuffles, action: { playback.toggleShuffle() })
-                    .frame(width: 44, height: 44)
+                                  isSelected: playback.shuffles, symbolSize: 18, action: { playback.toggleShuffle() })
+                    .frame(maxWidth: .infinity, minHeight: 44)
                 MediaPlayerButton(title: "上一首", symbol: "backward.end.fill",
-                                  isEnabled: playback.hasTrack, transport: .skip, action: { playback.previous() })
-                    .frame(width: 44, height: 44)
+                                  isEnabled: playback.hasTrack, transport: .skip, symbolSize: 30, action: { playback.previous() })
+                    .frame(maxWidth: .infinity, minHeight: 52)
                 MediaPlayerButton(title: playback.isPlaying ? "暂停" : "播放",
                                   symbol: playback.isPlaying ? "pause.fill" : "play.fill",
-                                  isEnabled: playback.hasTrack, transport: .playPause, action: { playback.toggle() })
-                    .frame(width: 44, height: 44)
+                                  isEnabled: playback.hasTrack, transport: .playPause, symbolSize: 44, action: { playback.toggle() })
+                    .frame(maxWidth: .infinity, minHeight: 60)
                 MediaPlayerButton(title: "下一首", symbol: "forward.end.fill",
-                                  isEnabled: playback.hasTrack, transport: .skip, action: { playback.next() })
-                    .frame(width: 44, height: 44)
+                                  isEnabled: playback.hasTrack, transport: .skip, symbolSize: 30, action: { playback.next() })
+                    .frame(maxWidth: .infinity, minHeight: 52)
                 MediaPlayerButton(title: "循环播放", symbol: playback.repeatMode == .one ? "repeat.1" : "repeat",
                                   isEnabled: playback.hasTrack,
                                   isSelected: playback.repeatMode == .one || playback.repeatMode == .all,
                                   value: playback.repeatMode == .one ? "单曲循环" : playback.repeatMode == .all ? "全部循环" : "关闭",
+                                  symbolSize: 18,
                                   action: { playback.cycleRepeat() })
-                    .frame(width: 44, height: 44)
+                    .frame(maxWidth: .infinity, minHeight: 44)
             }
+            .padding(.vertical, 4)
+
+            MediaPlayerVolumeSlider()
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
 
             HStack(spacing: 8) {
+                Spacer()
+                VialAudioRoutePicker()
+                    .frame(width: 44, height: 44)
+                Spacer()
                 MediaPlayerButton(title: "播放队列", symbol: "list.bullet", isEnabled: playback.hasTrack) {
                     queueEntries = playback.upcomingItems()
                     showsQueue = true
                 }
                 .frame(width: 44, height: 44)
 
-                MediaPlayerVolumeSlider()
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-
-                VialAudioRoutePicker()
-                    .frame(width: 44, height: 44)
+                Spacer()
             }
         }
     }
@@ -1219,6 +1276,7 @@ private struct MediaPlayerButton: UIViewRepresentable {
     var isSelected = false
     var value: String? = nil
     var transport: TransportArtwork? = nil
+    var symbolSize: CGFloat? = nil
     let action: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -1237,8 +1295,10 @@ private struct MediaPlayerButton: UIViewRepresentable {
                 NSLayoutConstraint.activate([
                     animation.centerXAnchor.constraint(equalTo: button.centerXAnchor),
                     animation.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-                    animation.widthAnchor.constraint(equalTo: button.widthAnchor),
-                    animation.heightAnchor.constraint(equalTo: button.heightAnchor),
+                    symbolSize.map { animation.widthAnchor.constraint(equalToConstant: $0) }
+                        ?? animation.widthAnchor.constraint(equalTo: button.widthAnchor),
+                    symbolSize.map { animation.heightAnchor.constraint(equalToConstant: $0) }
+                        ?? animation.heightAnchor.constraint(equalTo: button.heightAnchor),
                 ])
                 context.coordinator.transport = animation
             }
@@ -1256,7 +1316,8 @@ private struct MediaPlayerButton: UIViewRepresentable {
         if let transport {
             PlayerControlDiagnostics.recordTransport(transport.rawValue, mounted: mounted)
         }
-        button.setImage(mounted ? nil : UIImage(systemName: symbol), for: .normal)
+        let configuration = symbolSize.map { UIImage.SymbolConfiguration(pointSize: $0) }
+        button.setImage(mounted ? nil : UIImage(systemName: symbol, withConfiguration: configuration), for: .normal)
         button.tintColor = isSelected ? .systemIndigo : .label
         button.isEnabled = isEnabled
         button.isSelected = isSelected
@@ -1514,6 +1575,7 @@ private struct PlayerSourceMarker: UIViewRepresentable {
 
 private final class PlayerPanelController: UIViewController, UIGestureRecognizerDelegate {
     private weak var source: UIView?
+    private weak var sourceArtwork: UIView?
     private let playback: VialPlayback
     private let panel = UIView()
     private let artwork = UIView()
@@ -1528,8 +1590,9 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     private var lastLayoutSize: CGSize = .zero
     private var lastSafeAreaInsets: UIEdgeInsets = .zero
 
-    init(source: UIView, playback: VialPlayback) {
+    init(source: UIView, sourceArtwork: UIView?, playback: VialPlayback) {
         self.source = source
+        self.sourceArtwork = sourceArtwork
         self.playback = playback
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .overFullScreen
@@ -1582,14 +1645,22 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         super.viewDidAppear(animated)
         guard !didAnimateOpening else { return }
         didAnimateOpening = true
-        guard !UIAccessibility.isReduceMotionEnabled, let transform = miniPlayerTransform() else { return }
-        panel.transform = transform
-        panel.layer.cornerRadius = dragCornerRadius
-        panel.alpha = 0
+        guard !UIAccessibility.isReduceMotionEnabled, source?.window != nil else { return }
+        let offset = collapsedOffset
+        let compact = playback.hasTrack && !playback.isPlaying
+        panel.clipsToBounds = false
+        setCollapsedAppearance(offset: offset)
         animate({
-            self.panel.transform = .identity
-            self.panel.layer.cornerRadius = 0
-            self.panel.alpha = 1
+            self.movePanel(by: 0)
+            self.panel.backgroundColor = .systemBackground
+            self.content?.view.alpha = 1
+            self.artwork.alpha = 1
+            self.setArtworkScale(compact: compact, animated: false)
+            self.artwork.layer.cornerRadius = self.expandedArtworkRadius
+        }, completion: { [weak self] in
+            guard let self else { return }
+            self.panel.clipsToBounds = true
+            self.setArtworkScale(compact: self.playback.hasTrack && !self.playback.isPlaying, animated: false)
         })
     }
 
@@ -1620,6 +1691,9 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
             dismiss: { [weak self] in self?.closePlayer() },
             artworkHeight: expandedArtworkSide + 48,
             updateArtwork: { [weak self] artwork in self?.setArtwork(artwork) },
+            updateArtworkScale: { [weak self] compact, animated in
+                self?.setArtworkScale(compact: compact, animated: animated)
+            },
             panelSafeArea: panelSafeArea
         )
     }
@@ -1656,23 +1730,54 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         content?.view.alpha = 1
 
         let side = expandedArtworkSide
+        artwork.transform = .identity
         artwork.frame = CGRect(x: (panel.bounds.width - side) / 2, y: view.safeAreaInsets.top + 48,
                                width: side, height: side)
-        artwork.layer.cornerRadius = traitCollection.horizontalSizeClass == .regular ? 7 : 5.5
+        artwork.layer.cornerRadius = expandedArtworkRadius
         layoutArtworkImage(side: side)
+        setArtworkScale(compact: playback.hasTrack && !playback.isPlaying, animated: false)
+    }
+
+    private func setArtworkScale(compact: Bool, animated: Bool) {
+        let scale: CGFloat = compact ? 0.82 : 1
+        let transform = CGAffineTransform(scaleX: scale, y: scale)
+        guard artwork.transform != transform else { return }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.3, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.artwork.transform = transform
+            }
+        } else {
+            artwork.transform = transform
+        }
     }
 
     private var dragCornerRadius: CGFloat { min(32, panel.bounds.width * 0.08) }
+    private var expandedArtworkRadius: CGFloat { traitCollection.horizontalSizeClass == .regular ? 7 : 5.5 }
 
-    private func miniPlayerTransform() -> CGAffineTransform? {
-        guard let source, source.window != nil, panel.bounds.width > 0, panel.bounds.height > 0 else {
-            return nil
+    private var collapsedOffset: CGFloat {
+        guard let source, source.window != nil else { return view.bounds.height }
+        return max(0, view.convert(source.bounds, from: source).minY)
+    }
+
+    private func setCollapsedAppearance(offset: CGFloat) {
+        movePanel(by: offset)
+        content?.view.alpha = 0
+        panel.backgroundColor = .clear
+        guard let sourceArtwork, sourceArtwork.window != nil, artwork.bounds.width > 0 else {
+            artwork.alpha = 0
+            return
         }
-        let target = view.convert(source.bounds, from: source)
-        guard !target.isEmpty else { return nil }
-        let scale = min(1, target.width / panel.bounds.width, target.height / panel.bounds.height)
-        return CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
-                                 tx: target.midX - panel.center.x, ty: target.midY - panel.center.y)
+        let target = view.convert(sourceArtwork.bounds, from: sourceArtwork)
+        guard !target.isEmpty else {
+            artwork.alpha = 0
+            return
+        }
+        let scale = target.width / artwork.bounds.width
+        artwork.transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+                                              tx: target.midX - artwork.center.x,
+                                              ty: target.midY - offset - artwork.center.y)
+        artwork.layer.cornerRadius = artwork.bounds.width * 7 / 32
     }
 
     private func movePanel(by offset: CGFloat) {
@@ -1732,11 +1837,10 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     private func closePlayer() {
         guard animator == nil, !closing else { return }
         closing = true
-        let transform = miniPlayerTransform() ?? CGAffineTransform(translationX: 0, y: view.bounds.height)
+        let offset = collapsedOffset
+        panel.clipsToBounds = false
         animate({
-            self.panel.transform = transform
-            self.panel.layer.cornerRadius = self.dragCornerRadius
-            self.panel.alpha = 0
+            self.setCollapsedAppearance(offset: offset)
         }, completion: { [weak self] in
             self?.dismiss(animated: false)
         })
