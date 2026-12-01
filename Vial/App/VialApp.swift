@@ -446,7 +446,7 @@ private final class MiniPlayerGlissTitleView: UIView, UIGestureRecognizerDelegat
         incoming.alpha = amount
     }
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard hasTrack, !isSettling,
               let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
         let velocity = pan.velocity(in: self)
