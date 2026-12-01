@@ -6,6 +6,7 @@ import MediaPlayer
 import Combine
 import ObjectiveC
 import Darwin
+import MachO
 
 @main
 struct VialApp: App {
@@ -734,23 +735,192 @@ private enum PlayerControlDiagnostics {
     private static var frameworkHandles: [String: UnsafeMutableRawPointer] = [:]
 
     static func probeFrameworks() -> String {
-        // Probe dylibs only: Music.app/Music is an executable, not a loadable image.
-        let paths = [
-            "/System/Library/PrivateFrameworks/MediaCoreUI.framework/MediaCoreUI",
+        let firmwareDependencies = """
+        strong /usr/lib/libMobileGestalt.dylib
+        strong /System/Library/PrivateFrameworks/MusicCarDisplayUI.framework/MusicCarDisplayUI
+        strong /System/Library/PrivateFrameworks/CarPlayServices.framework/CarPlayServices
+        strong /System/Library/PrivateFrameworks/CarPlayUI.framework/CarPlayUI
+        strong /System/Library/PrivateFrameworks/CarPlayUIServices.framework/CarPlayUIServices
+        strong /System/Library/Frameworks/Intents.framework/Intents
+        strong /System/Library/Frameworks/MediaPlayer.framework/MediaPlayer
+        strong /System/Library/PrivateFrameworks/MusicKitInternal.framework/MusicKitInternal
+        strong /usr/lib/libicucore.A.dylib
+        strong /System/Library/Frameworks/AppIntents.framework/AppIntents
+        strong /System/Library/PrivateFrameworks/MusicUI.framework/MusicUI
+        strong /System/Library/Frameworks/UIKit.framework/UIKit
+        strong /System/Library/PrivateFrameworks/MusicLibrary.framework/MusicLibrary
+        strong /System/Library/PrivateFrameworks/VFX.framework/VFX
+        strong /System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices
+        strong /System/Library/PrivateFrameworks/MediaCoreUI.framework/MediaCoreUI
+        strong /System/Library/PrivateFrameworks/iTunesCloud.framework/iTunesCloud
+        strong /System/Library/PrivateFrameworks/ManagedConfiguration.framework/ManagedConfiguration
+        strong /System/Library/Frameworks/MusicKit.framework/MusicKit
+        strong /System/Library/Frameworks/Foundation.framework/Foundation
+        strong /usr/lib/libobjc.A.dylib
+        strong /usr/lib/libSystem.B.dylib
+        strong /System/Library/Frameworks/AVFoundation.framework/AVFoundation
+        strong /System/Library/Frameworks/Accelerate.framework/Accelerate
+        strong /System/Library/Frameworks/Accessibility.framework/Accessibility
+        strong /System/Library/Frameworks/Accounts.framework/Accounts
+        strong /System/Library/Frameworks/BackgroundTasks.framework/BackgroundTasks
+        strong /System/Library/Frameworks/Combine.framework/Combine
+        strong /System/Library/Frameworks/Contacts.framework/Contacts
+        strong /System/Library/Frameworks/ContactsUI.framework/ContactsUI
+        strong /System/Library/Frameworks/CoreFoundation.framework/CoreFoundation
+        strong /System/Library/Frameworks/CoreGraphics.framework/CoreGraphics
+        strong /System/Library/Frameworks/CoreImage.framework/CoreImage
+        strong /System/Library/Frameworks/CoreMedia.framework/CoreMedia
+        strong /System/Library/Frameworks/CoreMotion.framework/CoreMotion
+        strong /System/Library/Frameworks/CoreServices.framework/CoreServices
+        strong /System/Library/Frameworks/CoreSpotlight.framework/CoreSpotlight
+        strong /System/Library/Frameworks/CoreText.framework/CoreText
+        strong /System/Library/Frameworks/CoreTransferable.framework/CoreTransferable
+        strong /System/Library/Frameworks/CryptoKit.framework/CryptoKit
+        strong /System/Library/Frameworks/FoundationModels.framework/FoundationModels
+        strong /System/Library/Frameworks/GroupActivities.framework/GroupActivities
+        strong /System/Library/Frameworks/ImagePlayground.framework/ImagePlayground
+        strong /System/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore
+        strong /System/Library/Frameworks/LinkPresentation.framework/LinkPresentation
+        strong /System/Library/Frameworks/MediaAccessibility.framework/MediaAccessibility
+        strong /System/Library/Frameworks/MediaToolbox.framework/MediaToolbox
+        strong /System/Library/Frameworks/Metal.framework/Metal
+        strong /System/Library/Frameworks/MetalKit.framework/MetalKit
+        strong /System/Library/Frameworks/ModelIO.framework/ModelIO
+        strong /System/Library/Frameworks/NaturalLanguage.framework/NaturalLanguage
+        strong /System/Library/Frameworks/Photos.framework/Photos
+        strong /System/Library/Frameworks/PhotosUI.framework/PhotosUI
+        strong /System/Library/Frameworks/QuartzCore.framework/QuartzCore
+        strong /System/Library/Frameworks/StoreKit.framework/StoreKit
+        strong /System/Library/Frameworks/SwiftUI.framework/SwiftUI
+        strong /System/Library/Frameworks/Symbols.framework/Symbols
+        strong /System/Library/Frameworks/UserNotifications.framework/UserNotifications
+        strong /System/Library/Frameworks/WebKit.framework/WebKit
+        strong /System/Library/Frameworks/WidgetKit.framework/WidgetKit
+        strong /System/Library/Frameworks/_AppIntents_HealthKit.framework/_AppIntents_HealthKit
+        strong /System/Library/Frameworks/_AppIntents_UIKit.framework/_AppIntents_UIKit
+        strong /System/Library/Frameworks/_GroupActivities_UIKit.framework/_GroupActivities_UIKit
+        strong /System/Library/Frameworks/_MusicKit_SwiftUI.framework/_MusicKit_SwiftUI
+        strong /System/Library/PrivateFrameworks/AXCoreUtilities.framework/AXCoreUtilities
+        strong /System/Library/PrivateFrameworks/AccessibilityUtilities.framework/AccessibilityUtilities
+        strong /System/Library/PrivateFrameworks/AppleIDSSOAuthentication.framework/AppleIDSSOAuthentication
+        strong /System/Library/PrivateFrameworks/AppleMediaServices.framework/AppleMediaServices
+        strong /System/Library/PrivateFrameworks/AppleMediaServicesUI.framework/AppleMediaServicesUI
+        strong /System/Library/PrivateFrameworks/ApplePushService.framework/ApplePushService
+        strong /System/Library/PrivateFrameworks/AssistantServices.framework/AssistantServices
+        strong /System/Library/PrivateFrameworks/AsyncAlgorithmsInternal.framework/AsyncAlgorithmsInternal
+        strong /System/Library/PrivateFrameworks/AudioToolboxCore.framework/AudioToolboxCore
+        strong /System/Library/PrivateFrameworks/AuthKit.framework/AuthKit
+        strong /System/Library/PrivateFrameworks/AuthKitUI.framework/AuthKitUI
+        strong /System/Library/PrivateFrameworks/CarKit.framework/CarKit
+        strong /System/Library/PrivateFrameworks/ClarityFoundation.framework/ClarityFoundation
+        strong /System/Library/PrivateFrameworks/CollectionsInternal.framework/CollectionsInternal
+        strong /System/Library/PrivateFrameworks/CoreAnalytics.framework/CoreAnalytics
+        strong /System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness
+        strong /System/Library/PrivateFrameworks/FeatureFlags.framework/FeatureFlags
+        strong /System/Library/PrivateFrameworks/IconFoundation.framework/IconFoundation
+        strong /System/Library/PrivateFrameworks/IconServices.framework/IconServices
+        strong /System/Library/PrivateFrameworks/InAppFeedback.framework/InAppFeedback
+        strong /System/Library/PrivateFrameworks/InAppMessagesCore.framework/InAppMessagesCore
+        strong /System/Library/PrivateFrameworks/MPUFoundation.framework/MPUFoundation
+        strong /System/Library/PrivateFrameworks/MediaControls.framework/MediaControls
+        strong /System/Library/PrivateFrameworks/MediaPlaybackCore.framework/MediaPlaybackCore
+        strong /System/Library/PrivateFrameworks/MediaPlayerUI.framework/MediaPlayerUI
+        strong /System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote
+        strong /System/Library/PrivateFrameworks/MediaServices.framework/MediaServices
+        strong /System/Library/PrivateFrameworks/Radio.framework/Radio
+        strong /System/Library/PrivateFrameworks/RecapPerformanceTesting.framework/RecapPerformanceTesting
+        strong /System/Library/PrivateFrameworks/RunningBoardServices.framework/RunningBoardServices
+        strong /System/Library/PrivateFrameworks/SAObjects.framework/SAObjects
+        strong /System/Library/PrivateFrameworks/ShareSheet.framework/ShareSheet
+        strong /System/Library/PrivateFrameworks/SiriActivation.framework/SiriActivation
+        strong /System/Library/PrivateFrameworks/SiriKitInvocation.framework/SiriKitInvocation
+        strong /System/Library/PrivateFrameworks/SocialLayer.framework/SocialLayer
+        strong /System/Library/PrivateFrameworks/StoreServices.framework/StoreServices
+        strong /System/Library/PrivateFrameworks/SwiftMedia.framework/SwiftMedia
+        strong /System/Library/PrivateFrameworks/UIFoundation.framework/UIFoundation
+        strong /System/Library/PrivateFrameworks/UIKitServices.framework/UIKitServices
+        strong /System/Library/PrivateFrameworks/_MusicKitInternal_AppIntents.framework/_MusicKitInternal_AppIntents
+        strong /System/Library/PrivateFrameworks/_MusicKitInternal_MediaPlaybackCore.framework/_MusicKitInternal_MediaPlaybackCore
+        strong /System/Library/PrivateFrameworks/_MusicKitInternal_MediaPlayer.framework/_MusicKitInternal_MediaPlayer
+        strong /System/Library/PrivateFrameworks/_MusicKitInternal_SwiftUI.framework/_MusicKitInternal_SwiftUI
+        weak /usr/lib/swift/libswiftAVFoundation.dylib
+        strong /usr/lib/swift/libswiftAccelerate.dylib
+        weak /usr/lib/swift/libswiftAppleArchive.dylib
+        weak /usr/lib/swift/libswiftCallKit.dylib
+        weak /usr/lib/swift/libswiftCompression.dylib
+        strong /usr/lib/swift/libswiftCore.dylib
+        weak /usr/lib/swift/libswiftCoreAudio.dylib
+        weak /usr/lib/swift/libswiftCoreAudio_Private.dylib
+        strong /usr/lib/swift/libswiftCoreFoundation.dylib
+        weak /usr/lib/swift/libswiftCoreImage.dylib
+        weak /usr/lib/swift/libswiftCoreLocation.dylib
+        weak /usr/lib/swift/libswiftCoreMIDI.dylib
+        strong /usr/lib/swift/libswiftDarwin.dylib
+        strong /usr/lib/swift/libswiftDispatch.dylib
+        weak /usr/lib/swift/libswiftGLKit.dylib
+        weak /usr/lib/swift/libswiftIntents.dylib
+        weak /usr/lib/swift/libswiftMLCompute.dylib
+        weak /usr/lib/swift/libswiftMetal.dylib
+        weak /usr/lib/swift/libswiftMetalKit.dylib
+        weak /usr/lib/swift/libswiftModelIO.dylib
+        strong /usr/lib/swift/libswiftNaturalLanguage.dylib
+        weak /usr/lib/swift/libswiftOSLog.dylib
+        strong /usr/lib/swift/libswiftObjectiveC.dylib
+        strong /usr/lib/swift/libswiftObservation.dylib
+        strong /usr/lib/swift/libswiftQuartzCore.dylib
+        strong /usr/lib/swift/libswiftRegexBuilder.dylib
+        weak /usr/lib/swift/libswiftSceneKit.dylib
+        weak /usr/lib/swift/libswiftSpatial.dylib
+        strong /usr/lib/swift/libswiftSystem.dylib
+        strong /usr/lib/swift/libswiftUniformTypeIdentifiers.dylib
+        weak /usr/lib/swift/libswiftXPC.dylib
+        weak /usr/lib/swift/libswift_Builtin_float.dylib
+        strong /usr/lib/swift/libswift_Concurrency.dylib
+        strong /usr/lib/swift/libswift_DarwinFoundation1.dylib
+        strong /usr/lib/swift/libswiftos.dylib
+        weak /usr/lib/swift/libswiftsimd.dylib
+        """
+        // Supplemental candidates are not imports of the Music executable.
+        let supplemental = [
             "/System/Library/PrivateFrameworks/MusicCoreUI.framework/MusicCoreUI",
             "/Applications/Music.app/Frameworks/MusicApplication.framework/MusicApplication",
             "/private/var/staged_system_apps/Music.app/Frameworks/MusicApplication.framework/MusicApplication",
         ]
-        let results = paths.map { path -> String in
-            if frameworkHandles[path] != nil { return "\(path)\n已加载" }
+        let imports = firmwareDependencies.split(separator: "\n").compactMap { line -> (String, String)? in
+            let fields = line.split(separator: " ", maxSplits: 1)
+            guard fields.count == 2 else { return nil }
+            return (String(fields[0]), String(fields[1]))
+        }
+        let targets = imports + supplemental.map { ("补充", $0) }
+        let baseline = loadedImages()
+        var succeeded = 0
+        let results = targets.map { kind, path -> String in
+            let label = "[\(kind)] \(path)"
+            if frameworkHandles[path] != nil {
+                succeeded += 1
+                return "\(label)\n已保留加载句柄"
+            }
+            let before = loadedImages()
+            _ = dlerror()
             if let handle = dlopen(path, RTLD_NOW | RTLD_LOCAL) {
                 frameworkHandles[path] = handle
-                return "\(path)\n已加载"
+                succeeded += 1
+                let added = loadedImages().subtracting(before).sorted()
+                let status = before.contains(path) ? "扫描此项前已加载" : "dlopen 成功"
+                return ([label, status] + added.map { "  + \($0)" }).joined(separator: "\n")
             }
             let reason = dlerror().map { String(cString: $0) } ?? "未知错误"
-            return "\(path)\n\(reason)"
+            return "\(label)\n失败：\(reason)"
         }
-        return ([report()] + results).joined(separator: "\n\n")
+        let added = loadedImages().subtracting(baseline).count
+        let summary = "Music 24A446：\(imports.count) 项直接依赖，\(supplemental.count) 项补充候选。成功 \(succeeded)/\(targets.count)，新增 \(added) 个 dyld 镜像。"
+        return ([summary, report()] + results).joined(separator: "\n\n")
+    }
+
+    private static func loadedImages() -> Set<String> {
+        Set((0..<_dyld_image_count()).compactMap { index in
+            _dyld_get_image_name(index).map { String(cString: $0) }
+        })
     }
     #endif
 
@@ -1484,7 +1654,7 @@ private struct VialDebugSettingsView: View {
                     playerControlReport = PlayerControlDiagnostics.report()
                 }
                 #if DEBUG
-                Button("探测 Music 私有框架", systemImage: "magnifyingglass") {
+                Button("扫描 Music 全部直接依赖", systemImage: "magnifyingglass") {
                     playerControlReport = PlayerControlDiagnostics.probeFrameworks()
                 }
                 #endif
