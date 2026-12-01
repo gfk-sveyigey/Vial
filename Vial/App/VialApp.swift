@@ -720,6 +720,29 @@ private struct VialPlayerLayout {
 @MainActor
 private enum PlayerControlDiagnostics {
     private static var constructed: [String: String] = [:]
+    #if DEBUG
+    private static var frameworkHandles: [String: UnsafeMutableRawPointer] = [:]
+
+    static func probeFrameworks() -> String {
+        // Probe dylibs only: Music.app/Music is an executable, not a loadable image.
+        let paths = [
+            "/System/Library/PrivateFrameworks/MediaCoreUI.framework/MediaCoreUI",
+            "/System/Library/PrivateFrameworks/MusicCoreUI.framework/MusicCoreUI",
+            "/Applications/Music.app/Frameworks/MusicApplication.framework/MusicApplication",
+            "/private/var/staged_system_apps/Music.app/Frameworks/MusicApplication.framework/MusicApplication",
+        ]
+        let results = paths.map { path -> String in
+            if frameworkHandles[path] != nil { return "\(path)\n已加载" }
+            if let handle = dlopen(path, RTLD_NOW | RTLD_LOCAL) {
+                frameworkHandles[path] = handle
+                return "\(path)\n已加载"
+            }
+            let reason = dlerror().map { String(cString: $0) } ?? "未知错误"
+            return "\(path)\n\(reason)"
+        }
+        return ([report()] + results).joined(separator: "\n\n")
+    }
+    #endif
 
     static func record(_ requested: String, view: UIView?) {
         constructed[requested] = view.map { "已构造 \(NSStringFromClass(type(of: $0)))" } ?? "构造失败"
@@ -728,6 +751,7 @@ private enum PlayerControlDiagnostics {
     static func report() -> String {
         let classes = [
             "MPButton", "MPRouteButton", "MPVolumeSlider", "MPMediaControls",
+            "_TtC11MediaCoreUI37NowPlayingCustomArtworkBackgroundView",
             "NowPlayingTrackTitleStackView", "_TtC11MusicCoreUI10SliderView",
             "_TtC5Music17PlayerTimeControl", "_TtC5Music25NowPlayingTransportButton",
             "_TtC5Music23NowPlayingShuffleButton", "_TtC5Music22NowPlayingRepeatButton",
@@ -1159,6 +1183,11 @@ private struct VialDebugSettingsView: View {
                 Button("检查播放器控件", systemImage: "waveform") {
                     playerControlReport = PlayerControlDiagnostics.report()
                 }
+                #if DEBUG
+                Button("探测 Music 私有框架", systemImage: "magnifyingglass") {
+                    playerControlReport = PlayerControlDiagnostics.probeFrameworks()
+                }
+                #endif
                 if let playerControlReport {
                     Text(verbatim: playerControlReport)
                         .font(.footnote.monospaced())
