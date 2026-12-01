@@ -486,6 +486,15 @@ private struct VialPlayerView: View {
 
     let panelSafeArea: EdgeInsets
 
+    init(playback: VialPlayback, dismiss: @escaping () -> Void, artworkHeight: CGFloat,
+         updateArtwork: @escaping (UIImage?) -> Void, panelSafeArea: EdgeInsets) {
+        self.playback = playback
+        self.dismiss = dismiss
+        self.artworkHeight = artworkHeight
+        self.updateArtwork = updateArtwork
+        self.panelSafeArea = panelSafeArea
+    }
+
     var body: some View {
         GeometryReader { viewport in
             let layout = VialPlayerLayout(
