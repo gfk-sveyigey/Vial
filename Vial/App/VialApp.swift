@@ -520,43 +520,12 @@ private struct VialPlayerView: View {
             .frame(maxWidth: .infinity)
             .frame(maxHeight: .infinity, alignment: .top)
             .background {
-                LinearGradient(
-                    stops: (0...24).map { index in
-                        let position = Double(index) / 24
-                        let gray = (107 - 43 * position * position) / 255
-                        return Gradient.Stop(
-                            color: Color(red: gray, green: gray, blue: gray),
-                            location: CGFloat(position)
-                        )
-                    },
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .overlay {
-                    if let artworkImage = playback.artwork {
-                        GeometryReader { background in
-                            Image(uiImage: artworkImage)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: background.size.width, height: background.size.height)
-                                .clipped()
-                                .scaleEffect(1.2)
-                                .blur(radius: 55, opaque: true)
-                                .overlay {
-                                    LinearGradient(colors: [.black.opacity(0.2), .black.opacity(0.65)],
-                                                   startPoint: .top, endPoint: .bottom)
-                                }
-                                .clipped()
-                        }
-                    }
+                if playback.item != nil {
+                    playingBackground
                 }
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
             }
             .overlay(alignment: .top) { grabber }
         }
-            .environment(\.colorScheme, .dark)
             .accessibilityAddTraits(.isModal)
             .onChange(of: playback.artwork, initial: true) { _, image in updateArtwork(image) }
             .onChange(of: playback.item?.persistentID) { _, _ in
@@ -566,6 +535,42 @@ private struct VialPlayerView: View {
             .sheet(isPresented: $showsQueue) {
                 queueSheet
             }
+    }
+
+    private var playingBackground: some View {
+        LinearGradient(
+            stops: (0...24).map { index in
+                let position = Double(index) / 24
+                let gray = (107 - 43 * position * position) / 255
+                return Gradient.Stop(
+                    color: Color(red: gray, green: gray, blue: gray),
+                    location: CGFloat(position)
+                )
+            },
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .overlay {
+            if let artworkImage = playback.artwork {
+                GeometryReader { background in
+                    Image(uiImage: artworkImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: background.size.width, height: background.size.height)
+                        .clipped()
+                        .scaleEffect(1.2)
+                        .blur(radius: 55, opaque: true)
+                        .overlay {
+                            LinearGradient(colors: [.black.opacity(0.2), .black.opacity(0.65)],
+                                           startPoint: .top, endPoint: .bottom)
+                        }
+                        .clipped()
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private var playbackDeck: some View {
@@ -895,21 +900,43 @@ private struct VialAudioRoutePicker: UIViewRepresentable {
     }
 }
 
+@MainActor
+private enum PlayerArtworkStyle {
+    static let symbolScale: CGFloat = 0.46
+
+    static func placeholderSymbol() -> UIImage? {
+        let selector = NSSelectorFromString("_systemImageNamed:")
+        if let method = class_getClassMethod(UIImage.self, selector) {
+            typealias Lookup = @convention(c) (AnyObject, Selector, NSString) -> Unmanaged<UIImage>?
+            let lookup = unsafeBitCast(method_getImplementation(method), to: Lookup.self)
+            if let image = lookup(UIImage.self, selector, "music" as NSString)?.takeUnretainedValue() {
+                return image
+            }
+        }
+        return UIImage(systemName: "music")
+    }
+}
+
 private struct PlayerArtworkPlaceholder: View {
     let side: CGFloat
     let image: UIImage?
 
     var body: some View {
         ZStack {
-            Color.indigo.opacity(0.24)
             if let image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
             } else {
-                Image(systemName: "waveform")
-                    .font(.system(size: side * 0.46, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                Color(uiColor: .secondarySystemFill)
+                if let symbol = PlayerArtworkStyle.placeholderSymbol() {
+                    let configuration = UIImage.SymbolConfiguration(
+                        pointSize: max(1, side * PlayerArtworkStyle.symbolScale), weight: .medium
+                    )
+                    Image(uiImage: symbol.applyingSymbolConfiguration(configuration) ?? symbol)
+                        .renderingMode(.template)
+                        .foregroundStyle(Color(uiColor: .secondaryLabel))
+                }
             }
         }
         .frame(width: side, height: side)
@@ -986,7 +1013,8 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     private let artworkLeading: CGFloat
     private let panel = UIView()
     private let artwork = UIView()
-    private let symbol = UIImageView(image: UIImage(systemName: "waveform"))
+    private let symbol = UIImageView()
+    private var showsArtworkImage = false
     private var content: UIHostingController<VialPlayerView>?
     private var animator: UIViewPropertyAnimator?
     private var opened = false
@@ -1002,7 +1030,7 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         self.artworkLeading = artworkLeading
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .overFullScreen
-        overrideUserInterfaceStyle = .dark
+        overrideUserInterfaceStyle = source.traitCollection.accessibilityContrast == .high ? .unspecified : .dark
     }
 
     required init?(coder: NSCoder) { nil }
@@ -1011,7 +1039,7 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         super.viewDidLoad()
         view.backgroundColor = .clear
         view.accessibilityViewIsModal = true
-        panel.backgroundColor = UIColor(white: 0.25, alpha: 1)
+        panel.backgroundColor = .systemBackground
         panel.clipsToBounds = true
         view.addSubview(panel)
 
@@ -1078,16 +1106,27 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
     }
 
     private func setArtwork(_ image: UIImage?) {
-        artwork.backgroundColor = image == nil ? UIColor.systemIndigo.withAlphaComponent(0.24) : .clear
-        symbol.image = image ?? UIImage(systemName: "waveform")
+        showsArtworkImage = image != nil
+        artwork.backgroundColor = image == nil ? .secondarySystemFill : .clear
+        symbol.image = image ?? PlayerArtworkStyle.placeholderSymbol()?.withRenderingMode(.alwaysTemplate)
+        if showsArtworkImage { symbol.preferredSymbolConfiguration = nil }
+        artwork.accessibilityLabel = image == nil ? "封面占位" : "歌曲封面"
         symbol.contentMode = image == nil ? .scaleAspectFit : .scaleAspectFill
         layoutArtworkImage(side: artwork.bounds.width)
     }
 
     private func layoutArtworkImage(side: CGFloat) {
-        let imageSide = symbol.image?.isSymbolImage == false ? side : side * 15 / 32
-        let inset = (side - imageSide) / 2
-        symbol.frame = CGRect(x: inset, y: inset, width: imageSide, height: imageSide)
+        if showsArtworkImage {
+            symbol.frame = artwork.bounds
+        } else {
+            let pointSize = side * PlayerArtworkStyle.symbolScale
+            symbol.preferredSymbolConfiguration = UIImage.SymbolConfiguration(
+                pointSize: max(1, pointSize), weight: .medium
+            )
+            let size = symbol.sizeThatFits(artwork.bounds.size)
+            symbol.frame = CGRect(x: (side - size.width) / 2, y: (side - size.height) / 2,
+                                  width: size.width, height: size.height)
+        }
     }
 
     private func layoutPanel(expanded: Bool) {
@@ -1104,7 +1143,9 @@ private final class PlayerPanelController: UIViewController, UIGestureRecognizer
         let x = expanded ? (panel.bounds.width - side) / 2 : artworkLeading
         let y = expanded ? view.safeAreaInsets.top + 48 : (panel.bounds.height - side) / 2
         artwork.frame = CGRect(x: x, y: y, width: side, height: side)
-        artwork.layer.cornerRadius = side * 7 / 32
+        artwork.layer.cornerRadius = expanded
+            ? (traitCollection.horizontalSizeClass == .regular ? 7 : 5.5)
+            : side * 7 / 32
         layoutArtworkImage(side: side)
     }
 
