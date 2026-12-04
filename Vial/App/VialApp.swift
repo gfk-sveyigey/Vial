@@ -1654,16 +1654,33 @@ private struct HomeTextEditor: View {
     @AppStorage("home.text.size") private var size = 24.0
     @AppStorage("home.text.trackingTenths") private var trackingTenths = 0
     @AppStorage("home.text.weight") private var weight = Weight.regular
+    @AppStorage("home.text.customWeight") private var customWeight = 450
     @AppStorage("home.text.ink") private var ink = Ink.primary
     @AppStorage("home.text.customInk") private var customInk = "#3468C0"
     @AppStorage("home.text.background") private var background = TextBackground.secondaryGrouped
 
     private var tracking: Double { Double(trackingTenths) / 10 }
 
+    private var editorFont: Font {
+        guard weight == .custom else {
+            return .system(size: CGFloat(size), weight: weight.value, design: typeface.design)
+        }
+        let weights: [UIFont.Weight] = [.ultraLight, .thin, .light, .regular, .medium,
+                                       .semibold, .bold, .heavy, .black]
+        let index = Double(min(900, max(100, customWeight)) - 100) / 100
+        let lower = Int(index)
+        let low = weights[lower].rawValue
+        let high = weights[min(lower + 1, weights.count - 1)].rawValue
+        let rawWeight = low + (high - low) * CGFloat(index - Double(lower))
+        let font = UIFont.systemFont(ofSize: CGFloat(size), weight: UIFont.Weight(rawValue: rawWeight))
+        let descriptor = font.fontDescriptor.withDesign(typeface.uiDesign) ?? font.fontDescriptor
+        return Font(UIFont(descriptor: descriptor, size: CGFloat(size)))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             TextField("输入文字", text: $text, axis: .vertical)
-                .font(.system(size: CGFloat(size), weight: weight.value, design: typeface.design))
+                .font(editorFont)
                 .tracking(CGFloat(tracking))
                 .foregroundStyle(ink == .custom ? VialHeaderTint.color(customInk) : Color(uiColor: ink.color))
                 .padding(12)
@@ -1673,21 +1690,50 @@ private struct HomeTextEditor: View {
 
             VStack(spacing: 8) {
                 styleMenu("字体", icon: "textformat", selection: $typeface, options: Typeface.allCases)
-                Stepper(value: $size, in: 10...72, step: 0.5) {
-                    Text("字号：\(size.formatted(.number.precision(.fractionLength(0...1)))) pt")
+                HStack {
+                    ManualStyleInput(title: "字号（pt）", value: number(size), keyboard: .decimalPad) { input in
+                        guard let value = parseNumber(input), (10...72).contains(value) else { return }
+                        size = (value * 2).rounded() / 2
+                    }
+                    Stepper("字号", value: $size, in: 10...72, step: 0.5).labelsHidden()
                 }
-                Stepper(value: $trackingTenths, in: -30...100) {
-                    Text("字距：\(tracking.formatted(.number.precision(.fractionLength(0...1)))) pt")
+                HStack {
+                    ManualStyleInput(title: "字距（pt）", value: number(tracking), keyboard: .numbersAndPunctuation) { input in
+                        guard let value = parseNumber(input), (-3...10).contains(value) else { return }
+                        trackingTenths = Int((value * 10).rounded())
+                    }
+                    Stepper("字距", value: $trackingTenths, in: -30...100).labelsHidden()
                 }
                 styleMenu("字重", icon: "bold", selection: $weight, options: Weight.allCases)
+                if weight == .custom {
+                    ManualStyleInput(title: "自定义字重（100–900）", value: String(customWeight), keyboard: .numberPad) { input in
+                        guard let value = Int(input), (100...900).contains(value) else { return }
+                        customWeight = value
+                    }
+                }
                 styleMenu("文字颜色", icon: "paintpalette", selection: $ink, options: Ink.allCases)
                 if ink == .custom {
                     ColorPicker("自定义文字颜色", selection: VialHeaderTint.binding($customInk), supportsOpacity: false)
+                    ManualStyleInput(title: "HEX 色值", value: customInk, keyboard: .asciiCapable) { input in
+                        let hex = input.hasPrefix("#") ? String(input.dropFirst()) : input
+                        guard hex.utf8.count == 6,
+                              hex.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) })
+                        else { return }
+                        customInk = "#" + hex.uppercased()
+                    }
                 }
                 styleMenu("背景颜色", icon: "paintbrush", selection: $background, options: TextBackground.allCases)
             }
             .font(.subheadline)
         }
+    }
+
+    private func number(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(0...1)))
+    }
+
+    private func parseNumber(_ input: String) -> Double? {
+        Double(input.replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: "."))
     }
 
     private func styleMenu<Value: Hashable & RawRepresentable>(
@@ -1730,6 +1776,15 @@ private struct HomeTextEditor: View {
             case .monospaced: .monospaced
             }
         }
+
+        var uiDesign: UIFontDescriptor.SystemDesign {
+            switch self {
+            case .standard: .default
+            case .rounded: .rounded
+            case .serif: .serif
+            case .monospaced: .monospaced
+            }
+        }
     }
 
     private enum Weight: String, CaseIterable {
@@ -1739,11 +1794,12 @@ private struct HomeTextEditor: View {
         case semibold = "半粗"
         case bold = "粗体"
         case heavy = "特粗"
+        case custom = "自定义"
 
         var value: Font.Weight {
             switch self {
             case .light: .light
-            case .regular: .regular
+            case .regular, .custom: .regular
             case .medium: .medium
             case .semibold: .semibold
             case .bold: .bold
@@ -1792,6 +1848,38 @@ private struct HomeTextEditor: View {
             case .fill: .systemFill
             case .clear: .clear
             }
+        }
+    }
+}
+
+private struct ManualStyleInput: View {
+    let title: String
+    let value: String
+    let keyboard: UIKeyboardType
+    let update: (String) -> Void
+    @State private var draft = ""
+    @FocusState private var isEditing: Bool
+
+    var body: some View {
+        HStack {
+            Text(title)
+            Spacer(minLength: 8)
+            TextField(title, text: Binding(
+                get: { isEditing ? draft : value },
+                set: { draft = $0; update($0) }
+            ))
+            .labelsHidden()
+            .multilineTextAlignment(.trailing)
+            .keyboardType(keyboard)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 88)
+            .focused($isEditing)
+            .onChange(of: isEditing) { _, focused in
+                if focused { draft = value }
+            }
+            .onSubmit { isEditing = false }
         }
     }
 }
