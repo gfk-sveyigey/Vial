@@ -1654,39 +1654,57 @@ private struct HomeTextEditor: View {
     @AppStorage("home.text.size") private var size = 24
     @AppStorage("home.text.weight") private var weight = Weight.regular
     @AppStorage("home.text.ink") private var ink = Ink.primary
+    @AppStorage("home.text.customInk") private var customInk = "#3468C0"
     @AppStorage("home.text.background") private var background = TextBackground.secondaryGrouped
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             TextField("输入文字", text: $text, axis: .vertical)
                 .font(.system(size: CGFloat(size), weight: weight.value, design: typeface.design))
-                .foregroundStyle(Color(uiColor: ink.color))
+                .foregroundStyle(ink == .custom ? VialHeaderTint.color(customInk) : Color(uiColor: ink.color))
                 .padding(12)
                 .frame(maxWidth: .infinity, minHeight: 120, alignment: .topLeading)
                 .background(Color(uiColor: background.color), in: .rect(cornerRadius: 8))
                 .accessibilityLabel("主页文字")
 
-            VStack(spacing: 0) {
-                Picker("字体", selection: $typeface) {
-                    ForEach(Typeface.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                Divider()
+            VStack(spacing: 8) {
+                styleMenu("字体", icon: "textformat", selection: $typeface, options: Typeface.allCases)
                 Stepper("字号：\(size) pt", value: $size, in: 10...72)
-                Divider()
-                Picker("字重", selection: $weight) {
-                    ForEach(Weight.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                styleMenu("字重", icon: "bold", selection: $weight, options: Weight.allCases)
+                styleMenu("文字颜色", icon: "paintpalette", selection: $ink, options: Ink.allCases)
+                if ink == .custom {
+                    ColorPicker("自定义文字颜色", selection: VialHeaderTint.binding($customInk), supportsOpacity: false)
                 }
-                Divider()
-                Picker("文字颜色", selection: $ink) {
-                    ForEach(Ink.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                Divider()
-                Picker("背景颜色", selection: $background) {
-                    ForEach(TextBackground.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
+                styleMenu("背景颜色", icon: "paintbrush", selection: $background, options: TextBackground.allCases)
             }
-            .pickerStyle(.menu)
+            .font(.subheadline)
         }
+    }
+
+    private func styleMenu<Value: Hashable & RawRepresentable>(
+        _ title: String, icon: String, selection: Binding<Value>, options: [Value]
+    ) -> some View where Value.RawValue == String {
+        Menu {
+            Picker(title, selection: selection) {
+                ForEach(options, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+        } label: {
+            HStack {
+                Label(title, systemImage: icon)
+                Spacer(minLength: 8)
+                Text(selection.wrappedValue.rawValue)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 28)
+        }
+        .menuIndicator(.hidden)
+        .buttonStyle(.glass)
+        .accessibilityLabel(title)
+        .accessibilityValue(selection.wrappedValue.rawValue)
     }
 
     private enum Typeface: String, CaseIterable {
@@ -1733,10 +1751,11 @@ private struct HomeTextEditor: View {
         case green = "系统绿"
         case red = "系统红"
         case purple = "系统紫"
+        case custom = "自定义"
 
         var color: UIColor {
             switch self {
-            case .primary: .label
+            case .primary, .custom: .label
             case .secondary: .secondaryLabel
             case .link: .link
             case .blue: .systemBlue
