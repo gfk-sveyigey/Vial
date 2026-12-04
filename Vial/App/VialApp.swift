@@ -1630,7 +1630,9 @@ private struct VialRootPage: View {
     @ViewBuilder
     private var pageContent: some View {
         switch tab {
-        case .home, .discover, .radio, .library:
+        case .home:
+            HomeTextEditor()
+        case .discover, .radio, .library:
             EmptyView()
         case .search:
             HStack(spacing: 12) {
@@ -1642,6 +1644,126 @@ private struct VialRootPage: View {
             }
             .padding(14)
             .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        }
+    }
+}
+
+private struct HomeTextEditor: View {
+    @AppStorage("home.text.value") private var text = ""
+    @AppStorage("home.text.typeface") private var typeface = Typeface.standard
+    @AppStorage("home.text.size") private var size = 24
+    @AppStorage("home.text.weight") private var weight = Weight.regular
+    @AppStorage("home.text.ink") private var ink = Ink.primary
+    @AppStorage("home.text.background") private var background = TextBackground.secondaryGrouped
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            TextField("输入文字", text: $text, axis: .vertical)
+                .font(.system(size: CGFloat(size), weight: weight.value, design: typeface.design))
+                .foregroundStyle(Color(uiColor: ink.color))
+                .padding(12)
+                .frame(maxWidth: .infinity, minHeight: 120, alignment: .topLeading)
+                .background(Color(uiColor: background.color), in: .rect(cornerRadius: 8))
+                .accessibilityLabel("主页文字")
+
+            VStack(spacing: 0) {
+                Picker("字体", selection: $typeface) {
+                    ForEach(Typeface.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                Divider()
+                Stepper("字号：\(size) pt", value: $size, in: 10...72)
+                Divider()
+                Picker("字重", selection: $weight) {
+                    ForEach(Weight.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                Divider()
+                Picker("文字颜色", selection: $ink) {
+                    ForEach(Ink.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                Divider()
+                Picker("背景颜色", selection: $background) {
+                    ForEach(TextBackground.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+            }
+            .pickerStyle(.menu)
+        }
+    }
+
+    private enum Typeface: String, CaseIterable {
+        case standard = "系统默认"
+        case rounded = "圆体"
+        case serif = "衬线"
+        case monospaced = "等宽"
+
+        var design: Font.Design {
+            switch self {
+            case .standard: .default
+            case .rounded: .rounded
+            case .serif: .serif
+            case .monospaced: .monospaced
+            }
+        }
+    }
+
+    private enum Weight: String, CaseIterable {
+        case light = "细体"
+        case regular = "常规"
+        case medium = "中等"
+        case semibold = "半粗"
+        case bold = "粗体"
+        case heavy = "特粗"
+
+        var value: Font.Weight {
+            switch self {
+            case .light: .light
+            case .regular: .regular
+            case .medium: .medium
+            case .semibold: .semibold
+            case .bold: .bold
+            case .heavy: .heavy
+            }
+        }
+    }
+
+    private enum Ink: String, CaseIterable {
+        case primary = "主要文字"
+        case secondary = "次要文字"
+        case link = "链接"
+        case blue = "系统蓝"
+        case green = "系统绿"
+        case red = "系统红"
+        case purple = "系统紫"
+
+        var color: UIColor {
+            switch self {
+            case .primary: .label
+            case .secondary: .secondaryLabel
+            case .link: .link
+            case .blue: .systemBlue
+            case .green: .systemGreen
+            case .red: .systemRed
+            case .purple: .systemPurple
+            }
+        }
+    }
+
+    private enum TextBackground: String, CaseIterable {
+        case secondaryGrouped = "分组内容背景"
+        case standard = "系统背景"
+        case secondary = "次级背景"
+        case tertiary = "三级背景"
+        case fill = "系统填充"
+        case clear = "透明"
+
+        var color: UIColor {
+            switch self {
+            case .secondaryGrouped: .secondarySystemGroupedBackground
+            case .standard: .systemBackground
+            case .secondary: .secondarySystemBackground
+            case .tertiary: .tertiarySystemBackground
+            case .fill: .systemFill
+            case .clear: .clear
+            }
         }
     }
 }
