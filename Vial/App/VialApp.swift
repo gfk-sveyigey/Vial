@@ -1652,15 +1652,19 @@ private struct HomeTextEditor: View {
     @AppStorage("home.text.value") private var text = ""
     @AppStorage("home.text.typeface") private var typeface = Typeface.standard
     @AppStorage("home.text.size") private var size = 24.0
+    @AppStorage("home.text.trackingTenths") private var trackingTenths = 0
     @AppStorage("home.text.weight") private var weight = Weight.regular
     @AppStorage("home.text.ink") private var ink = Ink.primary
     @AppStorage("home.text.customInk") private var customInk = "#3468C0"
     @AppStorage("home.text.background") private var background = TextBackground.secondaryGrouped
 
+    private var tracking: Double { Double(trackingTenths) / 10 }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             TextField("输入文字", text: $text, axis: .vertical)
                 .font(.system(size: CGFloat(size), weight: weight.value, design: typeface.design))
+                .tracking(CGFloat(tracking))
                 .foregroundStyle(ink == .custom ? VialHeaderTint.color(customInk) : Color(uiColor: ink.color))
                 .padding(12)
                 .frame(maxWidth: .infinity, minHeight: 120, alignment: .topLeading)
@@ -1671,6 +1675,9 @@ private struct HomeTextEditor: View {
                 styleMenu("字体", icon: "textformat", selection: $typeface, options: Typeface.allCases)
                 Stepper(value: $size, in: 10...72, step: 0.5) {
                     Text("字号：\(size.formatted(.number.precision(.fractionLength(0...1)))) pt")
+                }
+                Stepper(value: $trackingTenths, in: -30...100) {
+                    Text("字距：\(tracking.formatted(.number.precision(.fractionLength(0...1)))) pt")
                 }
                 styleMenu("字重", icon: "bold", selection: $weight, options: Weight.allCases)
                 styleMenu("文字颜色", icon: "paintpalette", selection: $ink, options: Ink.allCases)
