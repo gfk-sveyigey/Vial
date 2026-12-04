@@ -1651,7 +1651,7 @@ private struct VialRootPage: View {
 private struct HomeTextEditor: View {
     @AppStorage("home.text.value") private var text = ""
     @AppStorage("home.text.typeface") private var typeface = Typeface.standard
-    @AppStorage("home.text.size") private var size = 24
+    @AppStorage("home.text.size") private var size = 24.0
     @AppStorage("home.text.weight") private var weight = Weight.regular
     @AppStorage("home.text.ink") private var ink = Ink.primary
     @AppStorage("home.text.customInk") private var customInk = "#3468C0"
@@ -1669,7 +1669,9 @@ private struct HomeTextEditor: View {
 
             VStack(spacing: 8) {
                 styleMenu("字体", icon: "textformat", selection: $typeface, options: Typeface.allCases)
-                Stepper("字号：\(size) pt", value: $size, in: 10...72)
+                Stepper(value: $size, in: 10...72, step: 0.5) {
+                    Text("字号：\(size.formatted(.number.precision(.fractionLength(0...1)))) pt")
+                }
                 styleMenu("字重", icon: "bold", selection: $weight, options: Weight.allCases)
                 styleMenu("文字颜色", icon: "paintpalette", selection: $ink, options: Ink.allCases)
                 if ink == .custom {
